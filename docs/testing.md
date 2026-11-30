@@ -1,6 +1,6 @@
 # Tests and verification
 
-For the current 1.8.0 release, see the [release gates and live findings](release-checklist.md). Historical evidence below describes the earlier root-helper design and does not certify the current release.
+For current checks and live findings, see the [release checklist](release-checklist.md). The root-helper test results below describe an earlier implementation.
 
 ## What changed in the test strategy
 
@@ -62,7 +62,7 @@ The QML suite runs on both Ubuntu CI's Qt 6.4 and the Omarchy 4.5 target
 
 `qmltestrunner` cannot load this distribution's statically registered Quickshell plugin. Trying to use real shell controls directly in it fails with `quickshell-coreplugin not found`. That is why the doubles are explicit rather than pretending a standalone test runner is the shell.
 
-The 1.8.0 local target is Omarchy 4.5.0-3 / Qt 6.12.0. The production components pass 121 Qt UI entries and 20 utility entries without undefined-color warnings; the backend suite passes 252 cases, including the facade-patch contract in `tests/test_module_facade.py` and the country-table/asset sync gates. The dashboard, destination, summary and onboarding suites exercise the redesigned UI directly. Native lint reports zero project diagnostics and 93 narrowly identified host metadata warnings. This does not establish live VPN routing or shared multi-monitor operation.
+The local verification for version 1.8.0 targeted Omarchy 4.5.0-3 / Qt 6.12.0. The production components pass 121 Qt UI entries and 20 utility entries without undefined-color warnings; the backend suite passes 252 cases, including the facade-patch contract in `tests/test_module_facade.py` and the country-table/asset sync gates. The dashboard, destination, summary and onboarding suites exercise the redesigned UI directly. Native lint reports zero project diagnostics and 93 narrowly identified host metadata warnings. This does not establish live VPN routing or shared multi-monitor operation.
 
 ### Native lint policy
 
@@ -105,4 +105,4 @@ Before publishing a release, also check with authorization:
 3. Monitor hotplug, owner re-election and constrained-height display behavior. Narrow fixture captures do not cover every screen size.
 4. Production disable/re-enable and removal on a disposable installation. The synthetic preview uses the ordinary plugin lifecycle, but that does not establish complete production removal behavior.
 
-Historical screenshots in the repository predate the simplified flow and are not presented as current UI in the README.
+The README labels screenshots of the earlier switch/details layout as historical.
