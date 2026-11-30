@@ -8,14 +8,14 @@ A WireGuard VPN plugin for the Omarchy bar. Choose a country and connect with on
 
 Version 1.8.0 brings the dashboard redesign, the backend module split and the release hardening for Omarchy 4.5 / Qt 6.12. The remaining shared-service work is tracked in the [implementation plan](docs/omarchy-4.5-plan.md).
 
-## Preview
+## Historical screenshots
 
 <p align="center">
   <img src="docs/screenshots/screenshot-disconnected.png" alt="CyberGhost VPN disconnected with connection details hidden" width="360">
   <img src="docs/screenshots/screenshot-connected.png" alt="CyberGhost VPN connected to Portugal with WireGuard active" width="360">
 </p>
 
-Preview images use synthetic account and connection data, not a live VPN session.
+These screenshots show the earlier switch/details layout with synthetic account and connection data. The current dashboard is described in the [usage section](#use).
 
 ## Install
 

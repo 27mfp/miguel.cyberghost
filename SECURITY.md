@@ -27,8 +27,10 @@ no bug-bounty programme and no guaranteed response time.
 
 ## Supported versions
 
-Only the latest release line receives fixes (currently 1.7.x). Pre-1.7 root
-helpers are deprecated; see `INSTALLER.md` for their removal window.
+Only the release line containing the most recent published version receives
+security fixes. See the [latest release](https://github.com/27mfp/miguel.cyberghost/releases/latest)
+for the supported version. Pre-1.7 root helpers are deprecated. See
+[INSTALLER.md](INSTALLER.md) for their removal window.
 
 ## Security model and known limits
 
