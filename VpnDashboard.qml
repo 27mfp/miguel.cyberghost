@@ -28,6 +28,7 @@ Item {
 
   property string activeSection: "" // "" = main instrument, "settings" = Routing & Settings sub-view
   property bool ipCopied: false
+  property bool confirmOffTunnelIp: false
   readonly property bool popupOpen: countryPicker.popupOpen
   readonly property var setupFocusTarget: setupCard.focusTarget
   readonly property color accent: service && service.resolvedAccent ? service.resolvedAccent : Commons.Color.accent
@@ -65,6 +66,17 @@ Item {
     copyProc.running = true
     ipCopied = true
     copiedTimer.restart()
+  }
+
+  Connections {
+    target: root.service
+    function onConnectedChanged() { root.confirmOffTunnelIp = false }
+    function onPublicIpChanged() {
+      if (root.service && root.service.publicIp !== "") root.confirmOffTunnelIp = false
+    }
+    function onHideDetailsChanged() {
+      if (root.service && root.service.hideDetails) root.confirmOffTunnelIp = false
+    }
   }
 
   function formatUptime(sec) {
@@ -367,7 +379,7 @@ Item {
           anchors.margins: Style.space(8)
           spacing: Style.space(4)
 
-          // Row 1: Exit IP (click to copy) + Profile badge
+          // Row 1: Exit IP (click to copy) or explicit off-tunnel Public IP check + Profile badge
           Item {
             width: parent.width
             height: Style.space(17)
@@ -390,12 +402,18 @@ Item {
                 objectName: "summaryCompactIp"
                 text: root.service.hideDetails
                   ? "Hidden"
-                  : (root.service.publicIp || (root.service.fetchingIp ? "Checking…" : "Unavailable"))
+                  : (root.service.publicIp
+                    ? root.service.publicIp
+                    : (root.service.fetchingIp
+                      ? "Checking…"
+                      : (root.service.connected
+                        ? "Not checked"
+                        : (root.confirmOffTunnelIp ? "Check off-VPN?" : "Off-tunnel"))))
                 textFormat: Text.PlainText
-                color: root.foreground
+                color: root.service.publicIp && !root.service.hideDetails ? root.foreground : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
-                font.weight: Font.DemiBold
+                font.weight: root.service.publicIp && !root.service.hideDetails ? Font.DemiBold : Font.Normal
                 Component.onCompleted: { if ("features" in font) font.features = ({ "tnum": 1 }) }
               }
               Text {
@@ -407,6 +425,85 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
+              Rectangle {
+                id: checkOffTunnelBtn
+                objectName: "checkOffTunnelIpBtn"
+                visible: !root.service.connected && !root.service.hideDetails && root.service.publicIp === "" && !root.service.fetchingIp && !root.confirmOffTunnelIp
+                height: Style.space(16)
+                width: checkOffTunnelLabel.implicitWidth + Style.space(10)
+                radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(4)) : 0
+                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
+                border.width: 1
+                border.color: root.hair
+                Text {
+                  id: checkOffTunnelLabel
+                  anchors.centerIn: parent
+                  text: "Check"
+                  textFormat: Text.PlainText
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.confirmOffTunnelIp = true
+                }
+              }
+              Rectangle {
+                id: confirmOffTunnelBtn
+                objectName: "confirmOffTunnelIpBtn"
+                visible: !root.service.connected && !root.service.hideDetails && root.service.publicIp === "" && !root.service.fetchingIp && root.confirmOffTunnelIp
+                height: Style.space(16)
+                width: confirmOffTunnelLabel.implicitWidth + Style.space(10)
+                radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(4)) : 0
+                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.18)
+                border.width: 1
+                border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.55)
+                Text {
+                  id: confirmOffTunnelLabel
+                  anchors.centerIn: parent
+                  text: "Confirm"
+                  textFormat: Text.PlainText
+                  color: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.weight: Font.DemiBold
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.confirmOffTunnelIp = false
+                    root.service.refreshIpInfo(true, true)
+                  }
+                }
+              }
+              Rectangle {
+                id: cancelOffTunnelBtn
+                objectName: "cancelOffTunnelIpBtn"
+                visible: !root.service.connected && !root.service.hideDetails && root.service.publicIp === "" && !root.service.fetchingIp && root.confirmOffTunnelIp
+                height: Style.space(16)
+                width: cancelOffTunnelLabel.implicitWidth + Style.space(10)
+                radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(4)) : 0
+                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.06)
+                border.width: 1
+                border.color: root.hair
+                Text {
+                  id: cancelOffTunnelLabel
+                  anchors.centerIn: parent
+                  text: "Cancel"
+                  textFormat: Text.PlainText
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.confirmOffTunnelIp = false
+                }
+              }
             }
 
             MouseArea {
@@ -414,7 +511,8 @@ Item {
               anchors.top: parent.top
               anchors.bottom: parent.bottom
               width: Style.space(220)
-              cursorShape: (!root.service.hideDetails && root.service.publicIp !== "") ? Qt.PointingHandCursor : Qt.ArrowCursor
+              visible: !root.service.hideDetails && root.service.publicIp !== ""
+              cursorShape: Qt.PointingHandCursor
               onClicked: root.copyIp()
             }
 

@@ -57,11 +57,11 @@ TestCase {
     property string barStyle: "pill"
     property string accentMode: "theme"
     property color resolvedAccent: "#7aa2f7"
-    property string publicIp: connected ? "185.220.101.42" : "198.51.100.42"
+    property string publicIp: connected ? "185.220.101.42" : ""
     property bool fetchingIp: false
-    property string publicCity: connected ? "Madrid" : "New York"
-    property string publicCountry: connected ? "ES" : "US"
-    property string publicOrg: connected ? "M247 Europe SRL" : "Verizon Business"
+    property string publicCity: connected ? "Madrid" : ""
+    property string publicCountry: connected ? "ES" : ""
+    property string publicOrg: connected ? "M247 Europe SRL" : ""
     property real rxRate: connected ? 5054136 : -1
     property real txRate: connected ? 188416 : -1
     property real rxBytes: connected ? 8804682956 : -1
@@ -75,12 +75,14 @@ TestCase {
       route: { ok: true },
       ipv6: { ok: true },
       dns: { ok: true },
-      exit: { ok: true, country: "ES" }
+      exit: { ok: true, checked: true, country: "ES", ip: "185.220.101.42" }
     }) : null
 
     property int toggleCalls: 0
     property int hopCalls: 0
     property int auditCalls: 0
+    property int ipInfoCalls: 0
+    property bool lastIpAllowOffTunnel: false
     property string lastConnectCountry: ""
 
     function setCountry(c) { country = c }
@@ -102,6 +104,10 @@ TestCase {
     function toggle() { toggleCalls++ }
     function hopIp() { hopCalls++ }
     function runIntegrityAudit(f) { auditCalls++ }
+    function refreshIpInfo(force, allowOffTunnel) {
+      ipInfoCalls++
+      lastIpAllowOffTunnel = !!allowOffTunnel
+    }
     function recheck() {}
     function logout() {}
     function registerAccount(u, p) {}
@@ -119,22 +125,59 @@ TestCase {
   function init() {
     vpn.connected = false
     vpn.hideDetails = false
+    vpn.publicIp = Qt.binding(function() { return vpn.connected ? "185.220.101.42" : "" })
+    vpn.integrityAudit = Qt.binding(function() {
+      return vpn.connected ? ({
+        ok: true,
+        route: { ok: true },
+        ipv6: { ok: true },
+        dns: { ok: true },
+        exit: { ok: true, checked: true, country: "ES", ip: "185.220.101.42" }
+      }) : null
+    })
     vpn.toggleCalls = 0
     vpn.hopCalls = 0
     vpn.auditCalls = 0
+    vpn.ipInfoCalls = 0
+    vpn.lastIpAllowOffTunnel = false
     vpn.lastConnectCountry = ""
   }
 
-  function test_disconnectedShowsPublicIpAndCollapsesSparkline() {
+  function test_disconnectedRequiresExplicitOffTunnelConfirmationAndCollapsesSparkline() {
     var dash = createTemporaryObject(factory, this)
     verify(dash !== null)
-    compare(findChild(dash, "summaryCompactIp").text, "198.51.100.42")
+    compare(findChild(dash, "summaryCompactIp").text, "Off-tunnel")
+    verify(findChild(dash, "checkOffTunnelIpBtn").visible)
+    verify(!findChild(dash, "confirmOffTunnelIpBtn").visible)
     verify(!findChild(dash, "vpnHopButton").visible)
     // Main screen fits compactly with zero vertical scroll
     verify(dash.implicitHeight < 460)
+    waitForRendering(dash)
+
+    // Step 1: clicking Check opens inline confirmation without querying the daemon
+    mouseClick(findChild(dash, "checkOffTunnelIpBtn"))
+    compare(vpn.ipInfoCalls, 0)
+    compare(findChild(dash, "summaryCompactIp").text, "Check off-VPN?")
+    verify(findChild(dash, "confirmOffTunnelIpBtn").visible)
+    verify(findChild(dash, "cancelOffTunnelIpBtn").visible)
+    verify(dash.implicitHeight < 460)
+    waitForRendering(dash)
+
+    // Cancelling resets without querying
+    mouseClick(findChild(dash, "cancelOffTunnelIpBtn"))
+    compare(vpn.ipInfoCalls, 0)
+    compare(findChild(dash, "summaryCompactIp").text, "Off-tunnel")
+    waitForRendering(dash)
+
+    // Step 2: Confirm triggers explicit off-tunnel ip_info lookup
+    mouseClick(findChild(dash, "checkOffTunnelIpBtn"))
+    waitForRendering(dash)
+    mouseClick(findChild(dash, "confirmOffTunnelIpBtn"))
+    compare(vpn.ipInfoCalls, 1)
+    compare(vpn.lastIpAllowOffTunnel, true)
   }
 
-  function test_connectedShowsSparklineAuditAndPrivacyMask() {
+  function test_connectedShowsSparklineAuditNeutralExitAndPrivacyMask() {
     vpn.connected = true
     var dash = createTemporaryObject(factory, this)
     verify(dash !== null)
@@ -142,6 +185,37 @@ TestCase {
     verify(findChild(dash, "vpnHopButton").visible)
     verify(findChild(dash, "sparkRxRate").visible)
     verify(dash.implicitHeight <= 520)
+
+    // Verified Exit pill
+    var exitPill = findChild(dash, "auditPillExit")
+    verify(exitPill !== null)
+    compare(exitPill.label, "Exit ES")
+    compare(exitPill.verified, true)
+    compare(exitPill.failed, false)
+
+    // Unchecked Exit pill (e.g. empty cache or ipify without country) stays neutral, not failed
+    vpn.integrityAudit = {
+      ok: true,
+      route: { ok: true },
+      ipv6: { ok: true },
+      dns: { ok: true },
+      exit: { ok: false, checked: false, country: "", ip: "185.220.101.42" }
+    }
+    compare(exitPill.label, "Exit --")
+    compare(exitPill.verified, false)
+    compare(exitPill.failed, false)
+
+    // Checked Exit country mismatch shows failure
+    vpn.integrityAudit = {
+      ok: false,
+      route: { ok: true },
+      ipv6: { ok: true },
+      dns: { ok: true },
+      exit: { ok: false, checked: true, country: "PT", ip: "185.220.101.42" }
+    }
+    compare(exitPill.label, "Exit PT")
+    compare(exitPill.verified, false)
+    compare(exitPill.failed, true)
 
     vpn.hideDetails = true
     compare(findChild(dash, "summaryCompactIp").text, "Hidden")

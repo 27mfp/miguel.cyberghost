@@ -135,4 +135,66 @@ TestCase {
     compare(svc.splitDocker, true)
     compare(svc.dnsPreset, "cyberghost")
   }
+
+  function test_auditStaysLocalOffTunnelIpRequiresConsentAndStaleEventsAreDiscarded() {
+    var svc = createTemporaryObject(factory, this)
+    var proc = findDaemonProc(svc)
+
+    // 1. runIntegrityAudit(true) still forces fetchIp: false (local-only audit)
+    svc.runIntegrityAudit(true)
+    var writes = parsedWrites(proc)
+    var auditReq = writes.filter(function(m) { return m.op === "integrity_audit" })[0]
+    verify(auditReq !== undefined)
+    compare(auditReq.fetchIp, false)
+
+    // 2. Disconnected refreshIpInfo without explicit consent sends nothing
+    svc.connected = false
+    svc.refreshIpInfo(true)
+    writes = parsedWrites(proc)
+    compare(writes.filter(function(m) { return m.op === "ip_info" }).length, 0)
+
+    // 3. Disconnected refreshIpInfo WITH explicit consent sends allowOffTunnel: true
+    svc.refreshIpInfo(true, true)
+    writes = parsedWrites(proc)
+    var ipReqs = writes.filter(function(m) { return m.op === "ip_info" })
+    compare(ipReqs.length, 1)
+    compare(ipReqs[0].allowOffTunnel, true)
+
+    // 4. Stale ip_info from a previous session generation is discarded after disconnect
+    svc._handleDaemonLine(JSON.stringify({
+      type: "event",
+      event: "status",
+      connected: true,
+      active_country: "ES",
+      generation: 3
+    }))
+    svc._handleDaemonLine(JSON.stringify({
+      type: "event",
+      event: "ip_info",
+      ip: "185.220.101.42",
+      country: "ES",
+      generation: 3
+    }))
+    compare(svc.publicIp, "185.220.101.42")
+
+    // Tunnel drops at generation 4 -> UI clears IP immediately
+    svc._handleDaemonLine(JSON.stringify({
+      type: "event",
+      event: "status",
+      connected: false,
+      unexpected_drop: true,
+      generation: 4
+    }))
+    compare(svc.publicIp, "")
+
+    // Delayed ip_info from generation 3 arrives after drop -> must be ignored!
+    svc._handleDaemonLine(JSON.stringify({
+      type: "event",
+      event: "ip_info",
+      ip: "185.220.101.42",
+      country: "ES",
+      generation: 3
+    }))
+    compare(svc.publicIp, "")
+  }
 }

@@ -92,6 +92,7 @@ class CyberGhostDaemon:
         self._active_server: str = ""
         self._connected_at: float = 0.0
         self._expect_disconnect: bool = False
+        self._session_gen: int = 0
         self._cached_ip_info: dict[str, Any] | None = None
         self._last_audit: dict[str, Any] | None = None
         self._last_ssid: str = ""
@@ -272,12 +273,32 @@ class CyberGhostDaemon:
         t.start()
         self._threads.append(t)
 
+    def _invalidate_session_locked(self) -> int:
+        """Advance the session generation and clear cached IP/audit state (caller holds _state_lock)."""
+        self._session_gen += 1
+        self._cached_ip_info = None
+        self._last_audit = None
+        return self._session_gen
+
+    def _emit_ip_cleared(self, generation: int) -> None:
+        self._event(
+            "ip_info",
+            ip="",
+            city="",
+            country="",
+            org="",
+            source="",
+            cleared=True,
+            generation=generation,
+        )
+
     def _reconcile_status(self, trigger: str = "manual") -> dict[str, Any]:
         st = status_dict()
         ssid = active_wifi_ssid()
         now_connected = bool(st.get("connected"))
         unexpected_drop = False
         transitioned = False
+        invalidated_gen: int | None = None
 
         with self._state_lock:
             was_connected = self._connected
@@ -288,9 +309,11 @@ class CyberGhostDaemon:
                 self._expect_disconnect = False
                 self._connected_at = 0.0
                 self._active_server = ""
+                invalidated_gen = self._invalidate_session_locked()
             elif not was_connected and now_connected:
                 transitioned = True
                 self._connected_at = time.monotonic()
+                invalidated_gen = self._invalidate_session_locked()
             self._connected = now_connected
             self._last_ssid = ssid
             active_country = self._active_country if now_connected else ""
@@ -298,6 +321,7 @@ class CyberGhostDaemon:
             uptime_sec = (
                 int(max(0.0, time.monotonic() - self._connected_at)) if (now_connected and self._connected_at) else 0
             )
+            generation = self._session_gen
 
         self._telemetry_wake.set()
         payload = {
@@ -308,28 +332,31 @@ class CyberGhostDaemon:
             "uptime_sec": uptime_sec,
             "unexpected_drop": unexpected_drop,
             "trigger": trigger,
+            "generation": generation,
         }
         self._event("status", **payload)
+        if invalidated_gen is not None:
+            self._emit_ip_cleared(invalidated_gen)
 
-        if transitioned:
+        if transitioned and now_connected:
             threading.Thread(
-                target=self._refresh_ip_and_audit,
-                args=(now_connected, active_country),
+                target=self._run_local_audit,
+                args=(generation, active_country),
                 daemon=True,
             ).start()
         return payload
 
-    def _refresh_ip_and_audit(self, connected: bool, expected_country: str) -> None:
-        info = fetch_public_ip_info(timeout=5.0)
-        if info is not None:
-            with self._state_lock:
-                self._cached_ip_info = info
-            self._event("ip_info", **info)
-        if connected:
-            audit = run_integrity_audit(expected_country=expected_country, cached_ip_info=info, fetch_ip=False)
-            with self._state_lock:
-                self._last_audit = audit
-            self._event("integrity_audit", **audit)
+    def _run_local_audit(self, generation: int, expected_country: str) -> None:
+        with self._state_lock:
+            if self._session_gen != generation or not self._connected:
+                return
+            cached_ip = self._cached_ip_info
+        audit = run_integrity_audit(expected_country=expected_country, cached_ip_info=cached_ip, fetch_ip=False)
+        with self._state_lock:
+            if self._session_gen != generation or not self._connected:
+                return
+            self._last_audit = audit
+        self._event("integrity_audit", **audit, generation=generation)
 
     def handle_command(self, raw_cmd: dict[str, Any]) -> bool:
         """Process one NDJSON command. Returns False when shutdown is requested."""
@@ -368,16 +395,54 @@ class CyberGhostDaemon:
             return True
 
         if op == "ip_info":
+            allow_off_tunnel = raw_cmd.get("allowOffTunnel") is True
 
             def run_ip():
+                live_connected = bool(status_dict().get("connected"))
+                with self._state_lock:
+                    needs_reconcile = live_connected != self._connected
+                if needs_reconcile:
+                    self._reconcile_status(trigger="ip_info")
+
+                with self._state_lock:
+                    generation = self._session_gen
+                    started_connected = self._connected
+                    expected_country = self._active_country if started_connected else ""
+
+                if not started_connected and not allow_off_tunnel:
+                    self._reply(
+                        req_id,
+                        False,
+                        code="off_tunnel_consent_required",
+                        error=(
+                            "VPN is disconnected; explicit confirmation is required for an off-tunnel public IP lookup."
+                        ),
+                    )
+                    return
+
                 info = fetch_public_ip_info(timeout=5.0)
-                if info is not None:
-                    with self._state_lock:
-                        self._cached_ip_info = info
-                    self._event("ip_info", **info)
-                    self._reply(req_id, True, ip_info=info)
-                else:
+                if info is None:
                     self._reply(req_id, False, error="Could not determine public IP")
+                    return
+
+                still_connected = bool(status_dict().get("connected")) if started_connected else False
+                with self._state_lock:
+                    if self._session_gen != generation or (
+                        started_connected and (not self._connected or not still_connected)
+                    ):
+                        self._reply(
+                            req_id,
+                            False,
+                            code="stale_session",
+                            error="VPN state changed during public IP lookup; result discarded.",
+                        )
+                        return
+                    self._cached_ip_info = info
+
+                self._event("ip_info", **info, generation=generation)
+                self._reply(req_id, True, ip_info=info, generation=generation)
+                if started_connected:
+                    self._run_local_audit(generation, expected_country)
 
             threading.Thread(target=run_ip, daemon=True).start()
             return True
@@ -387,14 +452,23 @@ class CyberGhostDaemon:
             def run_audit():
                 try:
                     with self._state_lock:
+                        generation = self._session_gen
                         exp = str(raw_cmd.get("expectedCountry") or self._active_country or "")
                         cached_ip = self._cached_ip_info
-                    fetch_ip = bool(raw_cmd.get("fetchIp", False))
-                    audit = run_integrity_audit(expected_country=exp, cached_ip_info=cached_ip, fetch_ip=fetch_ip)
+                    # Keep integrity_audit strictly local even when fetchIp=True is passed.
+                    audit = run_integrity_audit(expected_country=exp, cached_ip_info=cached_ip, fetch_ip=False)
                     with self._state_lock:
+                        if self._session_gen != generation:
+                            self._reply(
+                                req_id,
+                                False,
+                                code="stale_session",
+                                error="VPN state changed during integrity audit; result discarded.",
+                            )
+                            return
                         self._last_audit = audit
-                    self._event("integrity_audit", **audit)
-                    self._reply(req_id, True, audit=audit)
+                    self._event("integrity_audit", **audit, generation=generation)
+                    self._reply(req_id, True, audit=audit, generation=generation)
                 except Exception as exc:
                     self._reply(req_id, False, error=clean_command_error(exc))
 
@@ -468,6 +542,10 @@ class CyberGhostDaemon:
                         exclude = [self._active_server] if (rotate and self._active_server) else None
                         self._expect_disconnect = True
 
+                    with self._state_lock:
+                        start_gen = self._invalidate_session_locked()
+                    self._emit_ip_cleared(start_gen)
+
                     with lifecycle_lock():
                         with contextlib.redirect_stdout(io.StringIO()):
                             res = connect(
@@ -492,11 +570,14 @@ class CyberGhostDaemon:
                         self._active_country = res.get("country", country)
                         self._active_server = str(res.get("server", "")).removesuffix(".cg-dialup.net")
                         self._connected_at = time.monotonic()
+                        gen = self._invalidate_session_locked()
+                        active_country = self._active_country
 
                     self._telemetry_wake.set()
+                    self._emit_ip_cleared(gen)
                     self._reply(req_id, True, action="connect", **res)
                     self._reconcile_status(trigger="connect")
-                    self._refresh_ip_and_audit(True, self._active_country)
+                    self._run_local_audit(gen, active_country)
                 except Exception as exc:
                     with self._state_lock:
                         self._expect_disconnect = False
@@ -524,7 +605,9 @@ class CyberGhostDaemon:
                         self._connected = False
                         self._active_server = ""
                         self._connected_at = 0.0
+                        gen = self._invalidate_session_locked()
                     self._telemetry_wake.set()
+                    self._emit_ip_cleared(gen)
                     self._reply(req_id, True, action="disconnect", **res)
                     self._reconcile_status(trigger="disconnect")
                 except Exception as exc:
@@ -576,7 +659,9 @@ class CyberGhostDaemon:
                         self._connected = False
                         self._active_server = ""
                         self._connected_at = 0.0
+                        gen = self._invalidate_session_locked()
                     self._telemetry_wake.set()
+                    self._emit_ip_cleared(gen)
                     self._reply(req_id, True, action="logout", **res, onboarding=check_dict())
                     self._reconcile_status(trigger="logout")
                 except Exception as exc:

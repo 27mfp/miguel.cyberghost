@@ -24,10 +24,13 @@ Item {
   readonly property bool routeOk: hasAudit && audit.route ? !!audit.route.ok : false
   readonly property bool ipv6Ok: hasAudit && audit.ipv6 ? !!audit.ipv6.ok : false
   readonly property bool dnsOk: hasAudit && audit.dns ? !!audit.dns.ok : false
-  readonly property bool exitOk: hasAudit && audit.exit ? !!audit.exit.ok : false
-  readonly property string exitCode: (hasAudit && audit.exit && audit.exit.country)
+  readonly property bool exitChecked: hasAudit && audit.exit
+    ? (audit.exit.checked !== undefined ? !!audit.exit.checked : !!audit.exit.country)
+    : false
+  readonly property bool exitOk: exitChecked && !!audit.exit.ok
+  readonly property string exitCode: (exitChecked && audit.exit.country)
     ? audit.exit.country
-    : (connected && activeCountry ? activeCountry : "--")
+    : "--"
 
   Row {
     id: pillRow
@@ -68,10 +71,11 @@ Item {
       onClicked: root.recheckRequested()
     }
     AuditPill {
+      objectName: "auditPillExit"
       width: (pillRow.width - pillRow.spacing * 3) / 4
       label: "Exit " + root.exitCode
-      verified: root.connected && root.exitOk
-      failed: root.hasAudit && !root.exitOk
+      verified: root.connected && root.exitChecked && root.exitOk
+      failed: root.hasAudit && root.exitChecked && !root.exitOk
       active: root.connected
       foreground: root.foreground
       accent: root.accent

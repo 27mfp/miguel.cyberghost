@@ -686,25 +686,28 @@ def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired, RuntimeError):
         pass
 
-    # 4. Egress exit country
-    ip_info = cached_ip_info
-    if fetch_ip or ip_info is None:
-        fresh = fetch_public_ip_info(timeout=4.0)
-        if fresh is not None:
-            ip_info = fresh
-    exit_info = ip_info if isinstance(ip_info, dict) else {}
-    exit_country = str(exit_info.get("country") or "").upper()
+    # 4. Egress exit country (strictly local evaluation against cached IP observation;
+    # external IP lookups are never performed implicitly during integrity audits).
+    exit_info = cached_ip_info if isinstance(cached_ip_info, dict) else {}
+    exit_country = str(exit_info.get("country") or "").strip().upper()
     exp = str(expected_country or "").strip().upper()
     if exp == "UK":
         exp = "GB"
-    exit_ok = bool(exit_country) and (not exp or exit_country == exp)
+    exit_checked = bool(exit_country)
+    exit_ok = exit_checked and (not exp or exit_country == exp)
 
     return {
-        "ok": route_ok and ipv6_ok and dns_ok and (exit_ok if ip_info else True),
+        "ok": route_ok and ipv6_ok and dns_ok and (exit_ok if exit_checked else True),
         "route": {"ok": route_ok, "dev": route_dev or "none"},
         "ipv6": {"ok": ipv6_ok, "dev": ipv6_dev or "none"},
         "dns": {"ok": dns_ok, "server": dns_detail},
-        "exit": {"ok": exit_ok, "country": exit_country, "expected": exp, "ip": exit_info.get("ip", "")},
+        "exit": {
+            "ok": exit_ok,
+            "checked": exit_checked,
+            "country": exit_country,
+            "expected": exp,
+            "ip": str(exit_info.get("ip") or ""),
+        },
         "checked_at": int(time.time()),
     }
 

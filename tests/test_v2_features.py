@@ -156,8 +156,321 @@ def test_integrity_audit_verifies_all_four_pillars():
     assert audit["route"]["ok"] is True
     assert audit["ipv6"]["ok"] is True
     assert audit["dns"]["ok"] is True
+    assert audit["exit"]["checked"] is True
     assert audit["exit"]["ok"] is True
     assert audit["exit"]["country"] == "ES"
+
+
+def _fake_tunnel_local_run(cmd, **kwargs):
+    if "-6" in cmd:
+        return subprocess.CompletedProcess(cmd, 0, '[{"dev":"cyberghost"}]', "")
+    if "route" in cmd:
+        return subprocess.CompletedProcess(cmd, 0, '[{"dev":"cyberghost"}]', "")
+    if "resolvectl" in cmd[0]:
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            "Link 5 (cyberghost)\nCurrent DNS Server: 10.0.0.243\nDNS Domain: ~.\n",
+            "",
+        )
+    raise AssertionError(cmd)
+
+
+def test_integrity_audit_empty_cache_stays_local_even_with_fetch_ip_true():
+    with (
+        mock.patch.object(runner, "system_binary", side_effect=lambda name: f"/usr/bin/{name}"),
+        mock.patch.object(runner, "run_bounded", side_effect=_fake_tunnel_local_run),
+        mock.patch.object(runner, "fetch_public_ip_info") as fetch_mock,
+    ):
+        audit = runner.run_integrity_audit(expected_country="ES", cached_ip_info=None, fetch_ip=True)
+    fetch_mock.assert_not_called()
+    assert audit["ok"] is True
+    assert audit["exit"]["checked"] is False
+    assert audit["exit"]["ok"] is False
+    assert audit["exit"]["country"] == ""
+    assert audit["exit"]["ip"] == ""
+
+
+def test_integrity_audit_ipify_without_country_keeps_country_check_pending():
+    with (
+        mock.patch.object(runner, "system_binary", side_effect=lambda name: f"/usr/bin/{name}"),
+        mock.patch.object(runner, "run_bounded", side_effect=_fake_tunnel_local_run),
+        mock.patch.object(runner, "fetch_public_ip_info") as fetch_mock,
+    ):
+        audit = runner.run_integrity_audit(
+            expected_country="ES",
+            cached_ip_info={"ip": "185.220.101.42", "country": "", "city": "", "org": "", "source": "ipify"},
+            fetch_ip=False,
+        )
+    fetch_mock.assert_not_called()
+    assert audit["ok"] is True
+    assert audit["exit"]["checked"] is False
+    assert audit["exit"]["ok"] is False
+    assert audit["exit"]["ip"] == "185.220.101.42"
+    assert audit["exit"]["country"] == ""
+
+
+def test_integrity_audit_country_mismatch_marks_checked_and_fails():
+    with (
+        mock.patch.object(runner, "system_binary", side_effect=lambda name: f"/usr/bin/{name}"),
+        mock.patch.object(runner, "run_bounded", side_effect=_fake_tunnel_local_run),
+    ):
+        audit = runner.run_integrity_audit(
+            expected_country="ES",
+            cached_ip_info={"ip": "185.220.101.42", "country": "PT", "city": "Lisbon"},
+            fetch_ip=False,
+        )
+    assert audit["ok"] is False
+    assert audit["exit"]["checked"] is True
+    assert audit["exit"]["ok"] is False
+    assert audit["exit"]["country"] == "PT"
+
+
+def test_daemon_unexpected_drop_with_panel_closed_never_fetches_ip_and_clears_cache():
+    import io
+
+    import cyberghost_daemon as daemon_mod
+
+    out = io.StringIO()
+    daemon = daemon_mod.CyberGhostDaemon(stdin_stream=io.StringIO(), stdout_stream=out, enable_gdbus=False)
+    daemon._panel_open = False
+    daemon._connected = True
+    daemon._active_country = "ES"
+    daemon._cached_ip_info = {"ip": "185.220.101.42", "country": "ES"}
+    daemon._last_audit = {"ok": True}
+    initial_gen = daemon._session_gen
+
+    with (
+        mock.patch.object(daemon_mod, "status_dict", return_value={"connected": False, "backend": None, "state": ""}),
+        mock.patch.object(daemon_mod, "active_wifi_ssid", return_value=""),
+        mock.patch.object(daemon_mod, "fetch_public_ip_info") as fetch_mock,
+    ):
+        payload = daemon._reconcile_status(trigger="gdbus")
+
+    fetch_mock.assert_not_called()
+    assert payload["unexpected_drop"] is True
+    assert daemon._connected is False
+    assert daemon._cached_ip_info is None
+    assert daemon._last_audit is None
+    assert daemon._session_gen == initial_gen + 1
+
+    events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+    ip_events = [e for e in events if e.get("event") == "ip_info"]
+    assert len(ip_events) == 1
+    assert ip_events[0]["cleared"] is True
+    assert ip_events[0]["ip"] == ""
+    assert ip_events[0]["generation"] == daemon._session_gen
+
+
+def test_daemon_disconnect_logout_and_connect_invalidate_generation_without_external_ip_fetch():
+    import io
+    import threading
+
+    import cyberghost_daemon as daemon_mod
+
+    def wait_for_reply(buf: io.StringIO, req_id: int) -> dict:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            for line in buf.getvalue().splitlines():
+                if not line.strip():
+                    continue
+                msg = json.loads(line)
+                if msg.get("type") == "response" and msg.get("id") == req_id:
+                    return msg
+            time.sleep(0.01)
+        raise AssertionError(f"Timed out waiting for reply id={req_id}")
+
+    out = io.StringIO()
+    daemon = daemon_mod.CyberGhostDaemon(stdin_stream=io.StringIO(), stdout_stream=out, enable_gdbus=False)
+    daemon._connected = True
+    daemon._cached_ip_info = {"ip": "185.220.101.42", "country": "ES"}
+    gen0 = daemon._session_gen
+
+    with (
+        mock.patch.object(daemon_mod, "fetch_public_ip_info") as fetch_mock,
+        mock.patch.object(daemon_mod, "disconnect", return_value={"backend": "networkmanager", "connected": False}),
+        mock.patch.object(daemon_mod, "logout", return_value={"logged_out": True}),
+        mock.patch.object(
+            daemon_mod,
+            "connect",
+            return_value={"backend": "networkmanager", "country": "PT", "server": "lisbon-s1.cg-dialup.net"},
+        ),
+        mock.patch.object(daemon_mod, "check_dict", return_value={"nm": True, "credentials": False}),
+        mock.patch.object(daemon_mod, "clear_memory_caches"),
+        mock.patch.object(daemon_mod, "active_wifi_ssid", return_value=""),
+        mock.patch.object(
+            daemon_mod,
+            "run_integrity_audit",
+            return_value={"ok": True, "exit": {"ok": False, "checked": False, "country": "", "ip": ""}},
+        ),
+        mock.patch.object(daemon_mod, "status_dict", return_value={"connected": False, "backend": None, "state": ""}),
+    ):
+        # 1. Explicit disconnect invalidates generation even before _reconcile_status
+        daemon.handle_command({"id": 10, "op": "disconnect"})
+        assert wait_for_reply(out, 10)["ok"] is True
+        gen_after_disconnect = daemon._session_gen
+        assert gen_after_disconnect > gen0
+        assert daemon._cached_ip_info is None
+
+        # 2. Explicit logout invalidates generation even when already disconnected
+        daemon._cached_ip_info = {"ip": "198.51.100.7", "country": "PT"}
+        daemon.handle_command({"id": 11, "op": "logout"})
+        assert wait_for_reply(out, 11)["ok"] is True
+        gen_after_logout = daemon._session_gen
+        assert gen_after_logout > gen_after_disconnect
+        assert daemon._cached_ip_info is None
+
+    with (
+        mock.patch.object(daemon_mod, "fetch_public_ip_info") as fetch_mock2,
+        mock.patch.object(
+            daemon_mod,
+            "connect",
+            return_value={"backend": "networkmanager", "country": "PT", "server": "lisbon-s1.cg-dialup.net"},
+        ),
+        mock.patch.object(daemon_mod, "active_wifi_ssid", return_value=""),
+        mock.patch.object(
+            daemon_mod,
+            "run_integrity_audit",
+            return_value={"ok": True, "exit": {"ok": False, "checked": False, "country": "", "ip": ""}},
+        ),
+        mock.patch.object(
+            daemon_mod,
+            "status_dict",
+            return_value={"connected": True, "backend": "networkmanager", "state": "activated"},
+        ),
+    ):
+        # 3. Connect and rotate invalidate generation and never trigger external IP lookup
+        daemon.handle_command({"id": 12, "op": "connect", "country": "PT"})
+        assert wait_for_reply(out, 12)["ok"] is True
+        gen_after_connect = daemon._session_gen
+        assert gen_after_connect > gen_after_logout
+
+        daemon._cached_ip_info = {"ip": "185.220.101.42", "country": "PT"}
+        daemon.handle_command({"id": 13, "op": "connect", "country": "PT", "rotate": True})
+        assert wait_for_reply(out, 13)["ok"] is True
+        assert daemon._session_gen > gen_after_connect
+        assert daemon._cached_ip_info is None
+        fetch_mock2.assert_not_called()
+
+    fetch_mock.assert_not_called()
+    # Drain background threads spawned by local audit
+    for t in list(threading.enumerate()):
+        if t is not threading.current_thread() and t.daemon:
+            t.join(timeout=0.5)
+
+
+def test_daemon_ip_info_consent_and_stale_discard_on_tunnel_drop():
+    import io
+    import threading
+
+    import cyberghost_daemon as daemon_mod
+
+    def wait_for_reply(buf: io.StringIO, req_id: int) -> dict:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            for line in buf.getvalue().splitlines():
+                if not line.strip():
+                    continue
+                msg = json.loads(line)
+                if msg.get("type") == "response" and msg.get("id") == req_id:
+                    return msg
+            time.sleep(0.01)
+        raise AssertionError(f"Timed out waiting for reply id={req_id}")
+
+    out = io.StringIO()
+    daemon = daemon_mod.CyberGhostDaemon(stdin_stream=io.StringIO(), stdout_stream=out, enable_gdbus=False)
+
+    # 1. Off-tunnel ip_info without explicit allowOffTunnel=True must be rejected without network calls
+    with (
+        mock.patch.object(daemon_mod, "status_dict", return_value={"connected": False, "backend": None, "state": ""}),
+        mock.patch.object(daemon_mod, "active_wifi_ssid", return_value=""),
+        mock.patch.object(daemon_mod, "fetch_public_ip_info") as fetch_mock,
+    ):
+        daemon.handle_command({"id": 20, "op": "ip_info"})
+        r20 = wait_for_reply(out, 20)
+        assert r20["ok"] is False
+        assert r20["code"] == "off_tunnel_consent_required"
+
+        daemon.handle_command({"id": 21, "op": "ip_info", "allowOffTunnel": "yes"})
+        r21 = wait_for_reply(out, 21)
+        assert r21["ok"] is False
+        assert r21["code"] == "off_tunnel_consent_required"
+        fetch_mock.assert_not_called()
+
+    # 2. Off-tunnel ip_info WITH explicit allowOffTunnel=True succeeds
+    with (
+        mock.patch.object(daemon_mod, "status_dict", return_value={"connected": False, "backend": None, "state": ""}),
+        mock.patch.object(daemon_mod, "active_wifi_ssid", return_value=""),
+        mock.patch.object(
+            daemon_mod,
+            "fetch_public_ip_info",
+            return_value={"ip": "198.51.100.7", "country": "PT", "city": "Lisbon", "org": "ISP", "source": "ipwho.is"},
+        ),
+    ):
+        daemon.handle_command({"id": 22, "op": "ip_info", "allowOffTunnel": True})
+        r22 = wait_for_reply(out, 22)
+        assert r22["ok"] is True
+        assert r22["ip_info"]["ip"] == "198.51.100.7"
+
+    # 3. integrity_audit with fetchIp=True stays strictly local
+    import cyberghost.networkmanager as nm_mod
+
+    with (
+        mock.patch.object(daemon_mod, "fetch_public_ip_info") as fetch_mock,
+        mock.patch.object(nm_mod, "fetch_public_ip_info") as nm_fetch_mock,
+        mock.patch.object(nm_mod, "system_binary", side_effect=lambda name: f"/usr/bin/{name}"),
+        mock.patch.object(nm_mod, "run_bounded", side_effect=_fake_tunnel_local_run),
+    ):
+        daemon._cached_ip_info = None
+        daemon.handle_command({"id": 23, "op": "integrity_audit", "expectedCountry": "ES", "fetchIp": True})
+        r23 = wait_for_reply(out, 23)
+        assert r23["ok"] is True
+        assert r23["audit"]["exit"]["checked"] is False
+        fetch_mock.assert_not_called()
+        nm_fetch_mock.assert_not_called()
+
+    # 4. In-flight ip_info started while connected must be discarded if tunnel drops mid-lookup
+    out2 = io.StringIO()
+    daemon2 = daemon_mod.CyberGhostDaemon(stdin_stream=io.StringIO(), stdout_stream=out2, enable_gdbus=False)
+    daemon2._connected = True
+    daemon2._active_country = "ES"
+    started = threading.Event()
+    release = threading.Event()
+    live_state = {"connected": True}
+
+    def slow_fetch(timeout=5.0):
+        started.set()
+        release.wait(timeout=3.0)
+        return {"ip": "185.220.101.42", "country": "ES", "city": "Madrid", "org": "M247", "source": "ipwho.is"}
+
+    with (
+        mock.patch.object(
+            daemon_mod,
+            "status_dict",
+            side_effect=lambda: {
+                "connected": live_state["connected"],
+                "backend": "networkmanager" if live_state["connected"] else None,
+                "state": "activated" if live_state["connected"] else "",
+            },
+        ),
+        mock.patch.object(daemon_mod, "active_wifi_ssid", return_value=""),
+        mock.patch.object(daemon_mod, "fetch_public_ip_info", side_effect=slow_fetch),
+    ):
+        daemon2.handle_command({"id": 24, "op": "ip_info"})
+        assert started.wait(timeout=2.0)
+        # Simulate unexpected tunnel drop while lookup is still in flight
+        live_state["connected"] = False
+        daemon2._reconcile_status(trigger="gdbus")
+        release.set()
+
+        r24 = wait_for_reply(out2, 24)
+        assert r24["ok"] is False
+        assert r24["code"] == "stale_session"
+        assert daemon2._cached_ip_info is None
+
+    events2 = [json.loads(line) for line in out2.getvalue().splitlines() if line.strip()]
+    non_cleared_ip = [e for e in events2 if e.get("event") == "ip_info" and not e.get("cleared")]
+    assert non_cleared_ip == []
 
 
 def test_probe_favorite_countries_caps_to_seven_and_returns_rtt_ms():

@@ -141,6 +141,7 @@ Item {
   property int _nextReqId: 1
   property var _pendingReqs: ({})
   property bool _autoConnectTriggeredForSsid: false
+  property int _sessionGen: 0
 
   // Theme-adaptive accent: respects Omarchy theme accent or light-theme-safe CyberGhost Gold (#B47B00 on light)
   readonly property bool isLightTheme: {
@@ -313,6 +314,10 @@ Item {
     legacyTunnel = st.backend === "legacy"
     lastBackend = st.backend || "networkmanager"
     if (st.active_country) activeCountry = st.active_country
+    if (st.generation !== undefined) {
+      var stGen = Number(st.generation)
+      if (!isNaN(stGen) && stGen > _sessionGen) _sessionGen = stGen
+    }
     if (!connected) {
       activeCountry = ""
       activeServer = ""
@@ -322,7 +327,21 @@ Item {
       txHistory = []
       uptimeSec = 0
       integrityAudit = null
+      if (wasConnected) {
+        fetchingIp = false
+        publicIp = ""
+        publicCity = ""
+        publicCountry = ""
+        publicOrg = ""
+      }
     } else {
+      if (!wasConnected) {
+        fetchingIp = false
+        publicIp = ""
+        publicCity = ""
+        publicCountry = ""
+        publicOrg = ""
+      }
       if (st.active_server) activeServer = st.active_server
       if (st.endpoint) endpoint = st.endpoint
       if (st.transfer) transferText = st.transfer
@@ -368,6 +387,13 @@ Item {
         if (msg.uptime_sec !== undefined) uptimeSec = Number(msg.uptime_sec)
         _pushSample(rxRate, txRate)
       } else if (msg.event === "ip_info") {
+        if (msg.generation !== undefined) {
+          var ipGen = Number(msg.generation)
+          if (!isNaN(ipGen)) {
+            if (ipGen < _sessionGen) return
+            if (ipGen > _sessionGen) _sessionGen = ipGen
+          }
+        }
         fetchingIp = false
         publicIp = String(msg.ip || "")
         publicCity = String(msg.city || "")
@@ -375,6 +401,13 @@ Item {
         publicOrg = String(msg.org || "")
         if (!connected && publicCountry) homeCountry = publicCountry
       } else if (msg.event === "integrity_audit") {
+        if (msg.generation !== undefined) {
+          var auditGen = Number(msg.generation)
+          if (!isNaN(auditGen)) {
+            if (auditGen < _sessionGen) return
+            if (auditGen > _sessionGen) _sessionGen = auditGen
+          }
+        }
         auditing = false
         integrityAudit = msg
         if (connected && dropGuardEnabled && msg.ok === false) {
@@ -478,13 +511,17 @@ Item {
 
   function runIntegrityAudit(fetchIp) {
     auditing = true
-    _sendDaemon("integrity_audit", { expectedCountry: activeCountry || country, fetchIp: !!fetchIp })
+    // Keep audit strictly local; external IP lookup is reserved for explicit ip_info.
+    _sendDaemon("integrity_audit", { expectedCountry: activeCountry || country, fetchIp: false })
   }
 
-  function refreshIpInfo(force) {
+  function refreshIpInfo(force, allowOffTunnel) {
     if (fetchingIp && !force) return
+    if (!connected && allowOffTunnel !== true) return
     fetchingIp = true
-    _sendDaemon("ip_info", {})
+    _sendDaemon("ip_info", { allowOffTunnel: allowOffTunnel === true }, function(res) {
+      if (!res || !res.ok) fetchingIp = false
+    })
   }
 
   function refreshServers(forceRefresh) {
