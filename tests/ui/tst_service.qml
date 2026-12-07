@@ -196,5 +196,28 @@ TestCase {
       generation: 3
     }))
     compare(svc.publicIp, "")
+
+    // 5. Connected ip_info rejected with off_tunnel_consent_required surfaces ipConsentRequired
+    svc._handleDaemonLine(JSON.stringify({
+      type: "event",
+      event: "status",
+      connected: true,
+      active_country: "ES",
+      generation: 5
+    }))
+    svc.refreshIpInfo(true, false)
+    writes = parsedWrites(proc)
+    var connIpReq = writes.filter(function(m) { return m.op === "ip_info" && m.allowOffTunnel === false })[0]
+    verify(connIpReq !== undefined)
+    verify(svc.fetchingIp)
+    svc._handleDaemonLine(JSON.stringify({
+      type: "response",
+      id: connIpReq.id,
+      ok: false,
+      code: "off_tunnel_consent_required",
+      error: "VPN route check is not passing"
+    }))
+    verify(!svc.fetchingIp)
+    verify(svc.ipConsentRequired)
   }
 }

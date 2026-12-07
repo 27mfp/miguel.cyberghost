@@ -100,6 +100,7 @@ Item {
   property string publicCountry: ""
   property string publicOrg: ""
   property bool fetchingIp: false
+  property bool ipConsentRequired: false
   property var integrityAudit: null
   property bool auditing: false
 
@@ -315,7 +316,7 @@ Item {
     lastBackend = st.backend || "networkmanager"
     if (st.active_country) activeCountry = st.active_country
     if (st.generation !== undefined) {
-      var stGen = Number(st.generation)
+      const stGen = Number(st.generation)
       if (!isNaN(stGen) && stGen > _sessionGen) _sessionGen = stGen
     }
     if (!connected) {
@@ -329,6 +330,7 @@ Item {
       integrityAudit = null
       if (wasConnected) {
         fetchingIp = false
+        ipConsentRequired = false
         publicIp = ""
         publicCity = ""
         publicCountry = ""
@@ -337,6 +339,7 @@ Item {
     } else {
       if (!wasConnected) {
         fetchingIp = false
+        ipConsentRequired = false
         publicIp = ""
         publicCity = ""
         publicCountry = ""
@@ -388,13 +391,14 @@ Item {
         _pushSample(rxRate, txRate)
       } else if (msg.event === "ip_info") {
         if (msg.generation !== undefined) {
-          var ipGen = Number(msg.generation)
+          const ipGen = Number(msg.generation)
           if (!isNaN(ipGen)) {
             if (ipGen < _sessionGen) return
             if (ipGen > _sessionGen) _sessionGen = ipGen
           }
         }
         fetchingIp = false
+        ipConsentRequired = false
         publicIp = String(msg.ip || "")
         publicCity = String(msg.city || "")
         publicCountry = String(msg.country || "")
@@ -402,7 +406,7 @@ Item {
         if (!connected && publicCountry) homeCountry = publicCountry
       } else if (msg.event === "integrity_audit") {
         if (msg.generation !== undefined) {
-          var auditGen = Number(msg.generation)
+          const auditGen = Number(msg.generation)
           if (!isNaN(auditGen)) {
             if (auditGen < _sessionGen) return
             if (auditGen > _sessionGen) _sessionGen = auditGen
@@ -518,9 +522,15 @@ Item {
   function refreshIpInfo(force, allowOffTunnel) {
     if (fetchingIp && !force) return
     if (!connected && allowOffTunnel !== true) return
+    ipConsentRequired = false
     fetchingIp = true
     _sendDaemon("ip_info", { allowOffTunnel: allowOffTunnel === true }, function(res) {
-      if (!res || !res.ok) fetchingIp = false
+      if (!res || !res.ok) {
+        fetchingIp = false
+        if (res && res.code === "off_tunnel_consent_required") {
+          ipConsentRequired = true
+        }
+      }
     })
   }
 

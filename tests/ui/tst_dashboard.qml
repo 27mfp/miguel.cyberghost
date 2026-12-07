@@ -59,6 +59,7 @@ TestCase {
     property color resolvedAccent: "#7aa2f7"
     property string publicIp: connected ? "185.220.101.42" : ""
     property bool fetchingIp: false
+    property bool ipConsentRequired: false
     property string publicCity: connected ? "Madrid" : ""
     property string publicCountry: connected ? "ES" : ""
     property string publicOrg: connected ? "M247 Europe SRL" : ""
@@ -125,6 +126,7 @@ TestCase {
   function init() {
     vpn.connected = false
     vpn.hideDetails = false
+    vpn.ipConsentRequired = false
     vpn.publicIp = Qt.binding(function() { return vpn.connected ? "185.220.101.42" : "" })
     vpn.integrityAudit = Qt.binding(function() {
       return vpn.connected ? ({
@@ -219,6 +221,59 @@ TestCase {
 
     vpn.hideDetails = true
     compare(findChild(dash, "summaryCompactIp").text, "Hidden")
+  }
+
+  function test_connectedFailingRouteRequiresOffTunnelConfirmation() {
+    vpn.connected = true
+    vpn.publicIp = ""
+    vpn.integrityAudit = {
+      ok: false,
+      route: { ok: false, dev: "wlan0" },
+      ipv6: { ok: true, dev: "blocked" },
+      dns: { ok: true, server: "194.187.251.67" },
+      exit: { ok: false, checked: false, country: "", ip: "" }
+    }
+    var dash = createTemporaryObject(factory, this)
+    verify(dash !== null)
+    compare(findChild(dash, "summaryCompactIp").text, "Not checked")
+    verify(findChild(dash, "checkOffTunnelIpBtn").visible)
+    waitForRendering(dash)
+
+    // Failing route check requires explicit off-tunnel confirmation before calling daemon
+    mouseClick(findChild(dash, "checkOffTunnelIpBtn"))
+    compare(vpn.ipInfoCalls, 0)
+    compare(findChild(dash, "summaryCompactIp").text, "Check off-VPN?")
+    verify(findChild(dash, "confirmOffTunnelIpBtn").visible)
+    waitForRendering(dash)
+
+    mouseClick(findChild(dash, "confirmOffTunnelIpBtn"))
+    compare(vpn.ipInfoCalls, 1)
+    compare(vpn.lastIpAllowOffTunnel, true)
+  }
+
+  function test_connectedConsentRequiredResponseOpensConfirmation() {
+    vpn.connected = true
+    vpn.publicIp = ""
+    vpn.integrityAudit = {
+      ok: true,
+      route: { ok: true, dev: "cyberghost" },
+      ipv6: { ok: true, dev: "cyberghost" },
+      dns: { ok: true, server: "194.187.251.67" },
+      exit: { ok: false, checked: false, country: "", ip: "" }
+    }
+    var dash = createTemporaryObject(factory, this)
+    verify(dash !== null)
+    waitForRendering(dash)
+
+    // Passing route sends bound lookup first (allowOffTunnel = false)
+    mouseClick(findChild(dash, "checkOffTunnelIpBtn"))
+    compare(vpn.ipInfoCalls, 1)
+    compare(vpn.lastIpAllowOffTunnel, false)
+
+    // If daemon reports route/interface binding could not be enforced, inline prompt appears
+    vpn.ipConsentRequired = true
+    compare(findChild(dash, "summaryCompactIp").text, "Check off-VPN?")
+    verify(findChild(dash, "confirmOffTunnelIpBtn").visible)
   }
 
   function test_settingsSubViewNavigation() {

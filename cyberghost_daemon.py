@@ -34,8 +34,9 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+from cyberghost.constants import INTERFACE  # noqa: E402
 from cyberghost.credentials import load_account  # noqa: E402
-from cyberghost.http_pool import default_pool  # noqa: E402
+from cyberghost.http_pool import InterfaceBindError, default_pool  # noqa: E402
 from cyberghost.networkmanager import (  # noqa: E402
     active_wifi_ssid,
     connect,
@@ -398,7 +399,8 @@ class CyberGhostDaemon:
             allow_off_tunnel = raw_cmd.get("allowOffTunnel") is True
 
             def run_ip():
-                live_connected = bool(status_dict().get("connected"))
+                live_status = status_dict()
+                live_connected = bool(live_status.get("connected"))
                 with self._state_lock:
                     needs_reconcile = live_connected != self._connected
                 if needs_reconcile:
@@ -409,18 +411,57 @@ class CyberGhostDaemon:
                     started_connected = self._connected
                     expected_country = self._active_country if started_connected else ""
 
-                if not started_connected and not allow_off_tunnel:
+                bind_interface: str | None = None
+                if not allow_off_tunnel:
+                    if not started_connected:
+                        self._reply(
+                            req_id,
+                            False,
+                            code="off_tunnel_consent_required",
+                            error=(
+                                "VPN is disconnected; explicit confirmation is required "
+                                "for an off-tunnel public IP lookup."
+                            ),
+                        )
+                        return
+
+                    live_interface = str(live_status.get("interface") or "")
+                    route_audit = run_integrity_audit(
+                        expected_country=expected_country, cached_ip_info=None, fetch_ip=False
+                    )
+                    route_enforced = (
+                        live_interface == INTERFACE
+                        and bool(route_audit.get("route", {}).get("ok"))
+                        and bool(route_audit.get("ipv6", {}).get("ok"))
+                        and bool(route_audit.get("dns", {}).get("ok"))
+                    )
+                    if not route_enforced:
+                        self._reply(
+                            req_id,
+                            False,
+                            code="off_tunnel_consent_required",
+                            error=(
+                                "VPN route check is not passing; explicit confirmation is required "
+                                "for an off-tunnel public IP lookup."
+                            ),
+                        )
+                        return
+                    bind_interface = INTERFACE
+
+                try:
+                    info = fetch_public_ip_info(timeout=5.0, bind_interface=bind_interface)
+                except InterfaceBindError:
                     self._reply(
                         req_id,
                         False,
                         code="off_tunnel_consent_required",
                         error=(
-                            "VPN is disconnected; explicit confirmation is required for an off-tunnel public IP lookup."
+                            "VPN interface binding could not be enforced; explicit confirmation is required "
+                            "for a public IP lookup."
                         ),
                     )
                     return
 
-                info = fetch_public_ip_info(timeout=5.0)
                 if info is None:
                     self._reply(req_id, False, error="Could not determine public IP")
                     return

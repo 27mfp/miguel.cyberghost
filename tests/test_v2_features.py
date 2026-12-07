@@ -437,8 +437,10 @@ def test_daemon_ip_info_consent_and_stale_discard_on_tunnel_drop():
     started = threading.Event()
     release = threading.Event()
     live_state = {"connected": True}
+    seen_bind_interfaces: list[str | None] = []
 
-    def slow_fetch(timeout=5.0):
+    def slow_fetch(timeout=5.0, *, bind_interface=None):
+        seen_bind_interfaces.append(bind_interface)
         started.set()
         release.wait(timeout=3.0)
         return {"ip": "185.220.101.42", "country": "ES", "city": "Madrid", "org": "M247", "source": "ipwho.is"}
@@ -451,6 +453,18 @@ def test_daemon_ip_info_consent_and_stale_discard_on_tunnel_drop():
                 "connected": live_state["connected"],
                 "backend": "networkmanager" if live_state["connected"] else None,
                 "state": "activated" if live_state["connected"] else "",
+                "interface": "cyberghost" if live_state["connected"] else None,
+            },
+        ),
+        mock.patch.object(
+            daemon_mod,
+            "run_integrity_audit",
+            return_value={
+                "ok": True,
+                "route": {"ok": True, "dev": "cyberghost"},
+                "ipv6": {"ok": True, "dev": "cyberghost"},
+                "dns": {"ok": True, "server": "194.187.251.67"},
+                "exit": {"ok": False, "checked": False, "country": "", "expected": "ES", "ip": ""},
             },
         ),
         mock.patch.object(daemon_mod, "active_wifi_ssid", return_value=""),
@@ -458,6 +472,7 @@ def test_daemon_ip_info_consent_and_stale_discard_on_tunnel_drop():
     ):
         daemon2.handle_command({"id": 24, "op": "ip_info"})
         assert started.wait(timeout=2.0)
+        assert seen_bind_interfaces == ["cyberghost"]
         # Simulate unexpected tunnel drop while lookup is still in flight
         live_state["connected"] = False
         daemon2._reconcile_status(trigger="gdbus")
@@ -471,6 +486,184 @@ def test_daemon_ip_info_consent_and_stale_discard_on_tunnel_drop():
     events2 = [json.loads(line) for line in out2.getvalue().splitlines() if line.strip()]
     non_cleared_ip = [e for e in events2 if e.get("event") == "ip_info" and not e.get("cleared")]
     assert non_cleared_ip == []
+
+
+def test_fetch_public_ip_info_binds_both_providers_and_fails_closed():
+    import pytest
+
+    import cyberghost.http_pool as pool_mod
+    import cyberghost.networkmanager as nm_mod
+
+    calls: list[dict] = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append({"method": method, "url": url, **kwargs})
+        if "ipwho.is" in url:
+            raise pool_mod.HttpTimeoutError("primary timed out")
+        return pool_mod.HttpResponse(
+            status_code=200,
+            headers={},
+            _cyberghost_body=b'{"ip":"185.220.101.42"}',
+        )
+
+    fake_pool = mock.MagicMock()
+    fake_pool.request.side_effect = fake_request
+
+    with (
+        mock.patch.object(nm_mod, "probe_interface_bind") as probe_mock,
+        mock.patch.object(nm_mod, "default_pool", return_value=fake_pool),
+    ):
+        info = nm_mod.fetch_public_ip_info(timeout=5.0, bind_interface="cyberghost")
+
+    assert info == {"ip": "185.220.101.42", "city": "", "country": "", "org": "", "source": "ipify"}
+    probe_mock.assert_called_once_with("cyberghost")
+    assert len(calls) == 2
+    assert all(c["bind_interface"] == "cyberghost" for c in calls)
+    assert all(c["ipv4_only"] is True for c in calls)
+    assert all(c["reuse"] is False for c in calls)
+
+    # InterfaceBindError from probe or primary request must fail closed without calling ipify fallback
+    calls.clear()
+    fake_pool.request.reset_mock()
+    fake_pool.request.side_effect = pool_mod.InterfaceBindError("EPERM")
+    with (
+        mock.patch.object(nm_mod, "probe_interface_bind"),
+        mock.patch.object(nm_mod, "default_pool", return_value=fake_pool),
+        pytest.raises(pool_mod.InterfaceBindError),
+    ):
+        nm_mod.fetch_public_ip_info(timeout=5.0, bind_interface="cyberghost")
+    assert fake_pool.request.call_count == 1
+
+
+def test_pinned_https_connection_enforces_so_bindtodevice_before_dns():
+    import socket
+
+    import pytest
+
+    import cyberghost.http_pool as pool_mod
+
+    # 1. EPERM during SO_BINDTODEVICE probe fails closed BEFORE any DNS getaddrinfo call
+    failing_sock = mock.MagicMock()
+    failing_sock.setsockopt.side_effect = PermissionError(1, "Operation not permitted")
+    with (
+        mock.patch.object(socket, "socket", return_value=failing_sock),
+        mock.patch.object(socket, "getaddrinfo") as dns_mock,
+        pytest.raises(pool_mod.InterfaceBindError),
+    ):
+        conn = pool_mod.PinnedHTTPSConnection("ipwho.is", 443, bind_interface="cyberghost", ipv4_only=True)
+        conn._create_socket("ipwho.is")
+    dns_mock.assert_not_called()
+    failing_sock.close.assert_called_once()
+
+    # 2. Successful SO_BINDTODEVICE binds socket to cyberghost over AF_INET before connect()
+    probe_sock = mock.MagicMock()
+    dial_sock = mock.MagicMock()
+    with (
+        mock.patch.object(socket, "socket", side_effect=[probe_sock, dial_sock]),
+        mock.patch.object(
+            socket,
+            "getaddrinfo",
+            return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.5", 443))],
+        ) as dns_mock,
+    ):
+        conn = pool_mod.PinnedHTTPSConnection("ipwho.is", 443, bind_interface="cyberghost", ipv4_only=True)
+        sock = conn._create_socket("ipwho.is")
+
+    assert sock is dial_sock
+    dns_mock.assert_called_once_with("ipwho.is", 443, socket.AF_INET, socket.SOCK_STREAM)
+    so_bind = socket.SO_BINDTODEVICE
+    probe_sock.setsockopt.assert_called_once_with(socket.SOL_SOCKET, so_bind, b"cyberghost\0")
+    dial_sock.setsockopt.assert_called_once_with(socket.SOL_SOCKET, so_bind, b"cyberghost\0")
+    dial_sock.connect.assert_called_once_with(("203.0.113.5", 443))
+
+
+def test_daemon_ip_info_requires_route_check_and_interface_bind_when_connected():
+    import io
+
+    import cyberghost.http_pool as pool_mod
+    import cyberghost_daemon as daemon_mod
+
+    def wait_for_reply(buf: io.StringIO, req_id: int) -> dict:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            for line in buf.getvalue().splitlines():
+                if not line.strip():
+                    continue
+                msg = json.loads(line)
+                if msg.get("type") == "response" and msg.get("id") == req_id:
+                    return msg
+            time.sleep(0.01)
+        raise AssertionError(f"Timed out waiting for reply id={req_id}")
+
+    connected_status = {
+        "connected": True,
+        "backend": "networkmanager",
+        "state": "activated",
+        "interface": "cyberghost",
+    }
+    failing_route_audit = {
+        "ok": False,
+        "route": {"ok": False, "dev": "wlan0"},
+        "ipv6": {"ok": True, "dev": "blocked"},
+        "dns": {"ok": True, "server": "194.187.251.67"},
+        "exit": {"ok": False, "checked": False, "country": "", "expected": "ES", "ip": ""},
+    }
+    passing_audit = {
+        "ok": True,
+        "route": {"ok": True, "dev": "cyberghost"},
+        "ipv6": {"ok": True, "dev": "cyberghost"},
+        "dns": {"ok": True, "server": "194.187.251.67"},
+        "exit": {"ok": False, "checked": False, "country": "", "expected": "ES", "ip": ""},
+    }
+
+    out = io.StringIO()
+    daemon = daemon_mod.CyberGhostDaemon(stdin_stream=io.StringIO(), stdout_stream=out, enable_gdbus=False)
+    daemon._connected = True
+    daemon._active_country = "ES"
+
+    # 1. NM reports connected, but route check fails -> must require off-tunnel consent with zero network calls
+    with (
+        mock.patch.object(daemon_mod, "status_dict", return_value=connected_status),
+        mock.patch.object(daemon_mod, "run_integrity_audit", return_value=failing_route_audit),
+        mock.patch.object(daemon_mod, "fetch_public_ip_info") as fetch_mock,
+    ):
+        daemon.handle_command({"id": 30, "op": "ip_info"})
+        r30 = wait_for_reply(out, 30)
+        assert r30["ok"] is False
+        assert r30["code"] == "off_tunnel_consent_required"
+        fetch_mock.assert_not_called()
+
+    # 2. NM reports connected and route passes, but SO_BINDTODEVICE cannot be enforced -> require consent
+    with (
+        mock.patch.object(daemon_mod, "status_dict", return_value=connected_status),
+        mock.patch.object(daemon_mod, "run_integrity_audit", return_value=passing_audit),
+        mock.patch.object(
+            daemon_mod,
+            "fetch_public_ip_info",
+            side_effect=pool_mod.InterfaceBindError("EPERM"),
+        ) as fetch_mock,
+    ):
+        daemon.handle_command({"id": 31, "op": "ip_info"})
+        r31 = wait_for_reply(out, 31)
+        assert r31["ok"] is False
+        assert r31["code"] == "off_tunnel_consent_required"
+        fetch_mock.assert_called_once_with(timeout=5.0, bind_interface="cyberghost")
+
+    # 3. NM reports connected and route fails, WITH explicit allowOffTunnel=True -> allowed without interface bind
+    with (
+        mock.patch.object(daemon_mod, "status_dict", return_value=connected_status),
+        mock.patch.object(daemon_mod, "run_integrity_audit", return_value=failing_route_audit),
+        mock.patch.object(
+            daemon_mod,
+            "fetch_public_ip_info",
+            return_value={"ip": "198.51.100.7", "country": "PT", "city": "Lisbon", "org": "ISP", "source": "ipwho.is"},
+        ) as fetch_mock,
+    ):
+        daemon.handle_command({"id": 32, "op": "ip_info", "allowOffTunnel": True})
+        r32 = wait_for_reply(out, 32)
+        assert r32["ok"] is True
+        assert r32["ip_info"]["ip"] == "198.51.100.7"
+        fetch_mock.assert_called_once_with(timeout=5.0, bind_interface=None)
 
 
 def test_probe_favorite_countries_caps_to_seven_and_returns_rtt_ms():

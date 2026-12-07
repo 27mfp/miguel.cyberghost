@@ -29,7 +29,7 @@ from .constants import (
     USER_AGENT,
 )
 from .credentials import load_account, user_config_path, validate_user_config_path
-from .http_pool import HttpError, default_pool
+from .http_pool import HttpError, InterfaceBindError, default_pool, probe_interface_bind
 from .server_selection import exchange_wireguard_key, select_native_candidates
 from .system import OperationCancelled, clean_command_error, invoking_user, run_bounded, system_binary
 from .validation import (
@@ -569,8 +569,15 @@ def nm_endpoint():
     return match.group(1).replace("\\:", ":")[:64] if match else ""
 
 
-def fetch_public_ip_info(timeout=5.0):
-    """Fetch observed egress IPv4 metadata using 100% stdlib HTTPS (ipwho.is -> ipify fallback)."""
+def fetch_public_ip_info(timeout=5.0, *, bind_interface=None):
+    """Fetch observed egress IPv4 metadata using 100% stdlib HTTPS (ipwho.is -> ipify fallback).
+
+    When ``bind_interface`` is provided, both lookups enforce ``SO_BINDTODEVICE`` over IPv4
+    and raise ``InterfaceBindError`` rather than falling back to the ordinary system route.
+    """
+    if bind_interface is not None:
+        probe_interface_bind(bind_interface)
+
     pool = default_pool()
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     try:
@@ -581,6 +588,8 @@ def fetch_public_ip_info(timeout=5.0):
             timeout=(min(3.0, timeout), timeout),
             max_bytes=8192,
             reuse=False,
+            bind_interface=bind_interface,
+            ipv4_only=True,
         )
         if res.status_code == 200:
             data = json.loads(res._cyberghost_body.decode("utf-8"))
@@ -596,6 +605,8 @@ def fetch_public_ip_info(timeout=5.0):
                     "org": str(conn.get("org") or conn.get("isp") or data.get("org") or "").strip()[:128],
                     "source": "ipwho.is",
                 }
+    except InterfaceBindError:
+        raise
     except (HttpError, OSError, RuntimeError, ValueError):
         pass
 
@@ -607,6 +618,8 @@ def fetch_public_ip_info(timeout=5.0):
             timeout=(min(3.0, timeout), timeout),
             max_bytes=2048,
             reuse=False,
+            bind_interface=bind_interface,
+            ipv4_only=True,
         )
         if res.status_code == 200:
             data = json.loads(res._cyberghost_body.decode("utf-8"))
@@ -618,6 +631,8 @@ def fetch_public_ip_info(timeout=5.0):
                     "org": "",
                     "source": "ipify",
                 }
+    except InterfaceBindError:
+        raise
     except (HttpError, OSError, RuntimeError, ValueError):
         pass
     return None

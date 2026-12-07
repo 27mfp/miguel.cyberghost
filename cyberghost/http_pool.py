@@ -39,6 +39,30 @@ class HttpTimeoutError(HttpError, TimeoutError):
     """Socket or wall-clock deadline timeout."""
 
 
+class InterfaceBindError(HttpError):
+    """Socket could not be bound to the requested network interface."""
+
+
+def probe_interface_bind(interface: str) -> None:
+    """Verify ``SO_BINDTODEVICE`` works for ``interface`` before any DNS or socket dial."""
+    if not isinstance(interface, str) or not interface.strip() or "\x00" in interface:
+        raise InterfaceBindError("Valid network interface name is required")
+    so_bindtodevice = getattr(socket, "SO_BINDTODEVICE", None)
+    if so_bindtodevice is None:
+        raise InterfaceBindError("SO_BINDTODEVICE is unavailable on this platform")
+    try:
+        ifname = interface.encode("ascii") + b"\0"
+    except UnicodeEncodeError as exc:
+        raise InterfaceBindError(f"Invalid interface name {interface!r}") from exc
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, so_bindtodevice, ifname)
+    except OSError as exc:
+        raise InterfaceBindError(f"Could not bind socket to interface {interface}: {exc}") from exc
+    finally:
+        sock.close()
+
+
 @dataclass
 class HttpResponse:
     """Minimal response object compatible with existing callers and tests."""
@@ -77,10 +101,14 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
         port: int | None = None,
         *,
         connect_host: str | None = None,
+        bind_interface: str | None = None,
+        ipv4_only: bool = False,
         timeout: float = 5.0,
         context: ssl.SSLContext | None = None,
     ) -> None:
         self._connect_host = connect_host
+        self._bind_interface = bind_interface
+        self._ipv4_only = ipv4_only
         if context is None:
             context = ssl.create_default_context()
             context.check_hostname = True
@@ -88,10 +116,58 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
         self._tls_context = context
         super().__init__(host, port=port, timeout=timeout, context=context)
 
+    def _create_socket(self, target: str) -> socket.socket:
+        source_addr = getattr(self, "source_address", None)
+        if self._bind_interface is None and not self._ipv4_only:
+            return socket.create_connection((target, self.port), self.timeout, source_addr)
+
+        so_bindtodevice: int | None = None
+        ifname = b""
+        if self._bind_interface is not None:
+            probe_interface_bind(self._bind_interface)
+            so_bindtodevice = getattr(socket, "SO_BINDTODEVICE", None)
+            if so_bindtodevice is None:
+                raise InterfaceBindError("SO_BINDTODEVICE is unavailable on this platform")
+            ifname = self._bind_interface.encode("ascii") + b"\0"
+
+        family = socket.AF_INET if self._ipv4_only else socket.AF_UNSPEC
+        infos = socket.getaddrinfo(target, self.port, family, socket.SOCK_STREAM)
+        if not infos:
+            raise OSError(f"No address records for {target}")
+
+        last_exc: OSError | None = None
+        for af, socktype, proto, _canonname, sa in infos:
+            sock: socket.socket | None = None
+            try:
+                sock = socket.socket(af, socktype, proto)
+                sock.settimeout(self.timeout)
+                if so_bindtodevice is not None:
+                    try:
+                        sock.setsockopt(socket.SOL_SOCKET, so_bindtodevice, ifname)
+                    except OSError as exc:
+                        raise InterfaceBindError(
+                            f"Could not bind socket to interface {self._bind_interface}: {exc}"
+                        ) from exc
+                if source_addr:
+                    sock.bind(source_addr)
+                sock.connect(sa)
+                return sock
+            except InterfaceBindError:
+                if sock is not None:
+                    sock.close()
+                raise
+            except OSError as exc:
+                last_exc = exc
+                if sock is not None:
+                    sock.close()
+
+        if last_exc is not None:
+            raise last_exc
+        raise OSError(f"Could not connect to {target}:{self.port}")
+
     def connect(self) -> None:
         target = self._connect_host or self.host
-        source_addr = getattr(self, "source_address", None)
-        raw_sock = socket.create_connection((target, self.port), self.timeout, source_addr)
+        raw_sock = self._create_socket(target)
         try:
             self.sock = self._tls_context.wrap_socket(raw_sock, server_hostname=self.host)
         except BaseException:
@@ -197,12 +273,17 @@ class KeepAliveHTTPSPool:
         body: bytes | None = None,
         auth: tuple[str, str] | None = None,
         connect_host: str | None = None,
+        bind_interface: str | None = None,
+        ipv4_only: bool = False,
         timeout: float | tuple[float, float] = (5.0, 12.0),
         deadline: float | None = None,
         max_bytes: int = MAX_HTTP_RESPONSE_BYTES,
         reuse: bool = True,
     ) -> HttpResponse:
         """Execute a direct, verified HTTPS request with no redirect following."""
+        if bind_interface is not None:
+            probe_interface_bind(bind_interface)
+
         parsed = urlsplit(url)
         if parsed.scheme.lower() != "https":
             raise RuntimeError("CyberGhost endpoint must use HTTPS")
@@ -220,7 +301,9 @@ class KeepAliveHTTPSPool:
         if query_parts:
             path = f"{path}?{'&'.join(query_parts)}"
 
-        req_headers: dict[str, str] = {"Connection": "keep-alive" if reuse else "close"}
+        # Never share or reuse pooled sockets when binding to a specific interface or IPv4-only.
+        effective_reuse = reuse and bind_interface is None and not ipv4_only
+        req_headers: dict[str, str] = {"Connection": "keep-alive" if effective_reuse else "close"}
         if headers:
             req_headers.update(headers)
         if auth is not None:
@@ -243,7 +326,7 @@ class KeepAliveHTTPSPool:
         ssl_ctx = self._context()
 
         # Try a pooled connection once; if the server closed an idle socket, retry cleanly on a fresh one.
-        attempts = 2 if reuse else 1
+        attempts = 2 if effective_reuse else 1
         for attempt in range(attempts):
             if deadline is not None:
                 remaining = deadline - time.monotonic()
@@ -256,7 +339,7 @@ class KeepAliveHTTPSPool:
                 eff_read = max(0.05, read_timeout)
 
             reused = False
-            conn = self._checkout(key, eff_connect) if (reuse and attempt == 0) else None
+            conn = self._checkout(key, eff_connect) if (effective_reuse and attempt == 0) else None
             if conn is not None:
                 reused = True
             else:
@@ -264,6 +347,8 @@ class KeepAliveHTTPSPool:
                     host,
                     port=port,
                     connect_host=connect_host,
+                    bind_interface=bind_interface,
+                    ipv4_only=ipv4_only,
                     timeout=eff_connect,
                     context=ssl_ctx,
                 )
@@ -278,7 +363,9 @@ class KeepAliveHTTPSPool:
                 status_code = raw_resp.status
                 reason = raw_resp.reason
                 should_keep = (
-                    reuse and not raw_resp.will_close and resp_headers.get("Connection", "").lower() != "close"
+                    effective_reuse
+                    and not raw_resp.will_close
+                    and resp_headers.get("Connection", "").lower() != "close"
                 )
                 if should_keep:
                     self._checkin(key, conn)
@@ -290,6 +377,9 @@ class KeepAliveHTTPSPool:
                     _cyberghost_body=resp_body,
                     reason=reason,
                 )
+            except InterfaceBindError:
+                conn.close()
+                raise
             except ssl.SSLError as exc:
                 conn.close()
                 raise HttpSSLError(str(exc)) from exc

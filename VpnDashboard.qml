@@ -29,6 +29,20 @@ Item {
   property string activeSection: "" // "" = main instrument, "settings" = Routing & Settings sub-view
   property bool ipCopied: false
   property bool confirmOffTunnelIp: false
+  readonly property bool _ipConsentRequired: !!(service && service.ipConsentRequired)
+  readonly property bool _connectedRouteFailed: !!(
+    service
+    && service.connected
+    && service.integrityAudit
+    && (
+      (service.integrityAudit.route && service.integrityAudit.route.ok === false)
+      || (service.integrityAudit.ipv6 && service.integrityAudit.ipv6.ok === false)
+      || (service.integrityAudit.dns && service.integrityAudit.dns.ok === false)
+    )
+  )
+  on_IpConsentRequiredChanged: {
+    if (_ipConsentRequired) confirmOffTunnelIp = true
+  }
   readonly property bool popupOpen: countryPicker.popupOpen
   readonly property var setupFocusTarget: setupCard.focusTarget
   readonly property color accent: service && service.resolvedAccent ? service.resolvedAccent : Commons.Color.accent
@@ -406,9 +420,9 @@ Item {
                     ? root.service.publicIp
                     : (root.service.fetchingIp
                       ? "Checking…"
-                      : (root.service.connected
-                        ? "Not checked"
-                        : (root.confirmOffTunnelIp ? "Check off-VPN?" : "Off-tunnel"))))
+                      : (root.confirmOffTunnelIp
+                        ? "Check off-VPN?"
+                        : (root.service.connected ? "Not checked" : "Off-tunnel"))))
                 textFormat: Text.PlainText
                 color: root.service.publicIp && !root.service.hideDetails ? root.foreground : root.dim
                 font.family: root.fontFamily
@@ -428,7 +442,7 @@ Item {
               Rectangle {
                 id: checkOffTunnelBtn
                 objectName: "checkOffTunnelIpBtn"
-                visible: !root.service.connected && !root.service.hideDetails && root.service.publicIp === "" && !root.service.fetchingIp && !root.confirmOffTunnelIp
+                visible: !root.service.hideDetails && root.service.publicIp === "" && !root.service.fetchingIp && !root.confirmOffTunnelIp
                 height: Style.space(16)
                 width: checkOffTunnelLabel.implicitWidth + Style.space(10)
                 radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(4)) : 0
@@ -447,13 +461,19 @@ Item {
                 MouseArea {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: root.confirmOffTunnelIp = true
+                  onClicked: {
+                    if (!root.service.connected || root._connectedRouteFailed || root._ipConsentRequired) {
+                      root.confirmOffTunnelIp = true
+                    } else {
+                      root.service.refreshIpInfo(true, false)
+                    }
+                  }
                 }
               }
               Rectangle {
                 id: confirmOffTunnelBtn
                 objectName: "confirmOffTunnelIpBtn"
-                visible: !root.service.connected && !root.service.hideDetails && root.service.publicIp === "" && !root.service.fetchingIp && root.confirmOffTunnelIp
+                visible: !root.service.hideDetails && root.service.publicIp === "" && !root.service.fetchingIp && root.confirmOffTunnelIp
                 height: Style.space(16)
                 width: confirmOffTunnelLabel.implicitWidth + Style.space(10)
                 radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(4)) : 0
@@ -482,7 +502,7 @@ Item {
               Rectangle {
                 id: cancelOffTunnelBtn
                 objectName: "cancelOffTunnelIpBtn"
-                visible: !root.service.connected && !root.service.hideDetails && root.service.publicIp === "" && !root.service.fetchingIp && root.confirmOffTunnelIp
+                visible: !root.service.hideDetails && root.service.publicIp === "" && !root.service.fetchingIp && root.confirmOffTunnelIp
                 height: Style.space(16)
                 width: cancelOffTunnelLabel.implicitWidth + Style.space(10)
                 radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(4)) : 0
