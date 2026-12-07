@@ -256,7 +256,7 @@ Item {
           color: root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
-          font.features: ({ "tnum": 1 })
+          Component.onCompleted: { if ("features" in font) font.features = ({ "tnum": 1 }) }
           anchors.verticalCenter: parent.verticalCenter
         }
       }
@@ -304,7 +304,7 @@ Item {
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           font.weight: Font.DemiBold
-          font.features: ({ "tnum": 1 })
+          Component.onCompleted: { if ("features" in font) font.features = ({ "tnum": 1 }) }
           elide: Text.ElideRight
           anchors.verticalCenter: parent.verticalCenter
         }

@@ -100,7 +100,7 @@ Item {
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           font.weight: Font.DemiBold
-          font.features: ({ "tnum": 1 })
+          Component.onCompleted: { if ("features" in font) font.features = ({ "tnum": 1 }) }
         }
         Text {
           visible: root.rxBytes >= 0
@@ -109,7 +109,7 @@ Item {
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
-          font.features: ({ "tnum": 1 })
+          Component.onCompleted: { if ("features" in font) font.features = ({ "tnum": 1 }) }
         }
       }
 
@@ -134,7 +134,7 @@ Item {
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           font.weight: Font.DemiBold
-          font.features: ({ "tnum": 1 })
+          Component.onCompleted: { if ("features" in font) font.features = ({ "tnum": 1 }) }
         }
         Text {
           visible: root.txBytes >= 0
@@ -143,7 +143,7 @@ Item {
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
-          font.features: ({ "tnum": 1 })
+          Component.onCompleted: { if ("features" in font) font.features = ({ "tnum": 1 }) }
         }
       }
     }

@@ -158,7 +158,7 @@ Ui.BarWidget {
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.font.caption
         font.weight: Font.DemiBold
-        font.features: ({ "tnum": 1 })
+        Component.onCompleted: { if ("features" in font) font.features = ({ "tnum": 1 }) }
       }
     }
 

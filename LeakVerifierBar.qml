@@ -119,7 +119,7 @@ Item {
         font.family: pill.fontFamily
         font.pixelSize: Math.max(10, Style.font.caption - 1)
         font.weight: pill.verified || pill.failed ? Font.DemiBold : Font.Normal
-        font.features: ({ "tnum": 1 })
+        Component.onCompleted: { if ("features" in font) font.features = ({ "tnum": 1 }) }
       }
       Text {
         visible: pill.verified || pill.failed
