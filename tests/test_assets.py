@@ -1,8 +1,8 @@
-"""Repository hygiene: screenshot names, preview sync and image references."""
+"""Repository hygiene: screenshot names, 16:9 preview banner and image references."""
 
-import hashlib
 import json
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -11,14 +11,14 @@ ROOT = Path(__file__).parents[1]
 SCREENSHOTS = ROOT / "docs" / "screenshots"
 
 
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def test_preview_is_the_documented_connected_screenshot():
-    # manifest.json does not name preview.png, but the marketplace uses the
-    # repository-root image. scripts/sync-preview.py owns the link.
-    assert _digest(ROOT / "preview.png") == _digest(SCREENSHOTS / "screenshot-connected.png")
+def test_preview_is_crisp_16_9_banner():
+    preview = ROOT / "preview.png"
+    assert preview.is_file()
+    header = preview.read_bytes()[:24]
+    assert header[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", header[16:24])
+    assert width >= 1280 and height >= 720
+    assert abs((width / height) - (16 / 9)) <= 0.02
 
 
 def test_sync_preview_check_command_passes():

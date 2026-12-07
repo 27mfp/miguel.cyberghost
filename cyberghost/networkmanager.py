@@ -1,4 +1,4 @@
-"""NetworkManager WireGuard tunnel lifecycle (unprivileged, Polkit-authorized)."""
+"""NetworkManager WireGuard tunnel lifecycle, split-tunneling, and 4-pill integrity audit."""
 
 import configparser
 import ipaddress
@@ -10,15 +10,26 @@ import time
 import uuid
 
 from .constants import (
+    CYBERGHOST_DEFAULT_DNS,
+    CYBERGHOST_DNS_SERVERS,
+    DNS_PRESETS,
+    DOCKER_CIDR,
     INTERFACE,
     NATIVE_CONNECT_BUDGET_SECONDS,
     NM_CONNECTION_NAME,
     NM_DNS_PRIORITY,
     NM_REQUIRED_PERMISSIONS,
+    NM_RULE_PRIO_BYPASS,
+    NM_RULE_PRIO_CG_DNS,
+    NM_TAILSCALE_TABLE,
     NM_UUID_NAMESPACE,
     NMCLI_NOT_FOUND,
+    RFC1918_CIDRS,
+    TAILSCALE_CIDR,
+    USER_AGENT,
 )
 from .credentials import load_account, user_config_path, validate_user_config_path
+from .http_pool import HttpError, default_pool
 from .server_selection import exchange_wireguard_key, select_native_candidates
 from .system import OperationCancelled, clean_command_error, invoking_user, run_bounded, system_binary
 from .validation import (
@@ -29,6 +40,8 @@ from .validation import (
     validate_wireguard_key,
 )
 from .wireguard import generate_wireguard_keys
+
+NM_SPLIT_ROUTE_TABLE = 51820
 
 
 def _interface_state(ip_binary):
@@ -46,13 +59,13 @@ def _interface_state(ip_binary):
 
 
 class LegacyTunnelError(RuntimeError):
-    """A tunnel created by the pre-1.7 root helper is still up."""
+    """An unmanaged cyberghost interface is already active outside NetworkManager."""
 
     code = "legacy_tunnel"
 
 
 LEGACY_TUNNEL_MESSAGE = (
-    "A tunnel from the previous CyberGhost root helper is still active. "
+    "An unmanaged WireGuard interface named cyberghost is already active. "
     "Disconnect it before using the NetworkManager connection."
 )
 
@@ -63,7 +76,6 @@ def connection_uuid():
 
 
 def nmcli(args, timeout=15, input_data=None):
-    # nmcli messages are parsed only for diagnostics; keep them in English.
     env = dict(os.environ, LC_ALL="C")
     return run_bounded(
         [system_binary("nmcli"), *args],
@@ -132,12 +144,25 @@ def nm_state_or_none():
         return None
 
 
-def legacy_tunnel_active(ip_binary):
-    """The interface exists but is not our NetworkManager connection.
+def active_wifi_ssid():
+    """Read the active Wi-Fi SSID via unprivileged nmcli (empty string when wired/offline)."""
+    try:
+        result = nmcli(["-t", "-f", "ACTIVE,SSID,TYPE", "connection", "show", "--active"], timeout=4)
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired, RuntimeError):
+        return ""
+    if result.returncode != 0:
+        return ""
+    for line in (result.stdout or "").splitlines():
+        parts = line.split(":")
+        if len(parts) >= 3 and parts[0] == "yes" and parts[-1] == "802-11-wireless":
+            ssid = ":".join(parts[1:-1]).strip()
+            if ssid:
+                return ssid[:128]
+    return ""
 
-    With NetworkManager unreachable our in-memory profile cannot be active, so
-    any cyberghost interface must come from the pre-1.7 helper.
-    """
+
+def legacy_tunnel_active(ip_binary):
+    """The interface exists but is not our NetworkManager connection."""
     return _interface_state(ip_binary) is True and not nm_state_or_none()
 
 
@@ -151,7 +176,6 @@ def nm_remove_profile(ip_binary):
         except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
             problems.append(f"nmcli connection {verb} failed: {clean_command_error(exc)}")
             continue
-        # Exit 10 means the profile or activation does not exist.
         if result.returncode not in (0, NMCLI_NOT_FOUND):
             problems.append(clean_command_error(result.stderr or result.stdout, f"nmcli connection {verb} failed"))
     try:
@@ -167,7 +191,86 @@ def nm_remove_profile(ip_binary):
     return problems
 
 
-def nm_profile_args(peer_ip, server_key, server_host, server_port, dns_servers, allowed_ips=("0.0.0.0/0", "::/0")):
+def validate_split_cidrs(custom_cidrs):
+    """Strictly validate user-supplied IPv4 bypass CIDRs using ipaddress.ip_network."""
+    if not custom_cidrs:
+        return []
+    raw_items = (
+        [item.strip() for item in custom_cidrs.split(",") if item.strip()]
+        if isinstance(custom_cidrs, str)
+        else [str(item).strip() for item in custom_cidrs if str(item).strip()]
+    )
+    validated = []
+    for raw in raw_items[:32]:
+        if any(c in raw for c in ("\r", "\n", "\t", " ", ";", "#", "'", '"')):
+            raise ValueError(f"Invalid CIDR '{raw}'")
+        net = ipaddress.ip_network(raw, strict=False)
+        if net.version != 4:
+            raise ValueError(f"Split-tunnel bypass only supports IPv4 CIDRs (IPv6 stays trapped): '{raw}'")
+        if net.prefixlen == 0:
+            raise ValueError("Refusing 0.0.0.0/0 split-tunnel bypass")
+        cidr_str = str(net)
+        if cidr_str not in validated:
+            validated.append(cidr_str)
+    return validated
+
+
+def build_split_tunnel_rules(split_lan=False, split_tailscale=False, split_docker=False, custom_cidrs=None):
+    """Build unprivileged NM ipv4.routing-rules keeping CyberGhost DNS inside the tunnel.
+
+    CyberGhost's DNS resolvers (10.0.0.242, 10.0.0.243) live inside 10.0.0.0/8.
+    Whenever any bypass rule is enabled, mandatory priority-5255 host rules keep
+    both DNS resolvers routed through the WireGuard table before any RFC1918/LAN
+    bypass at priority 5265.
+    """
+    bypass_main: list[str] = []
+    if split_lan:
+        bypass_main.extend(RFC1918_CIDRS)
+    if split_docker and DOCKER_CIDR not in bypass_main:
+        bypass_main.append(DOCKER_CIDR)
+    for cidr in validate_split_cidrs(custom_cidrs):
+        if cidr not in bypass_main:
+            bypass_main.append(cidr)
+
+    if not bypass_main and not split_tailscale:
+        return []
+
+    rules = [
+        f"priority {NM_RULE_PRIO_CG_DNS} to {dns_ip}/32 table {NM_SPLIT_ROUTE_TABLE}"
+        for dns_ip in CYBERGHOST_DNS_SERVERS
+    ]
+    if split_tailscale:
+        rules.append(f"priority {NM_RULE_PRIO_BYPASS} to {TAILSCALE_CIDR} table {NM_TAILSCALE_TABLE}")
+    for cidr in bypass_main:
+        rules.append(f"priority {NM_RULE_PRIO_BYPASS} to {cidr} table main")
+    return rules
+
+
+def resolve_dns_servers(addkey_data, dns_preset="cyberghost", custom_dns=None):
+    """Resolve validated DNS servers for the chosen preset (never empty)."""
+    preset = str(dns_preset or "cyberghost").strip().lower()
+    if preset == "custom":
+        return validate_dns_servers(custom_dns, require_nonempty=True)
+    if preset in DNS_PRESETS and DNS_PRESETS[preset]:
+        return validate_dns_servers(DNS_PRESETS[preset], require_nonempty=True)
+    raw_dns = addkey_data["dns_servers"] if "dns_servers" in addkey_data else list(CYBERGHOST_DEFAULT_DNS)
+    return validate_dns_servers(raw_dns, require_nonempty=True)
+
+
+def nm_profile_args(
+    peer_ip,
+    server_key,
+    server_host,
+    server_port,
+    dns_servers,
+    allowed_ips=("0.0.0.0/0", "::/0"),
+    *,
+    split_lan=False,
+    split_tailscale=False,
+    split_docker=False,
+    custom_cidrs=None,
+    persist=False,
+):
     """Build `nmcli connection add` arguments. Secrets are never part of argv."""
     valid_peer_ip = validate_ip(peer_ip)
     if ":" in valid_peer_ip:
@@ -180,13 +283,19 @@ def nm_profile_args(peer_ip, server_key, server_host, server_port, dns_servers, 
     dns4 = [item for item in dns if ":" not in item]
     dns6 = [item for item in dns if ":" in item]
     routes = [str(ipaddress.ip_network(item)) for item in allowed_ips]
+    routing_rules = build_split_tunnel_rules(
+        split_lan=split_lan,
+        split_tailscale=split_tailscale,
+        split_docker=split_docker,
+        custom_cidrs=custom_cidrs,
+    )
 
     args = [
         "connection",
         "add",
-        # In-memory only: the profile and its per-session key vanish on NM restart.
+        # Ephemeral in-memory by default; opt-in persistent NM auto-connect sets save yes.
         "save",
-        "no",
+        "yes" if persist else "no",
         "type",
         "wireguard",
         "con-name",
@@ -196,7 +305,7 @@ def nm_profile_args(peer_ip, server_key, server_host, server_port, dns_servers, 
         "connection.uuid",
         connection_uuid(),
         "connection.autoconnect",
-        "no",
+        "yes" if persist else "no",
         "ipv4.method",
         "manual",
         "ipv4.addresses",
@@ -213,12 +322,17 @@ def nm_profile_args(peer_ip, server_key, server_host, server_port, dns_servers, 
         f"{valid_server_key} allowed-ips={';'.join(routes)} endpoint={endpoint_host}:{valid_port} "
         f"persistent-keepalive=25",
     ]
+    if routing_rules:
+        args += [
+            "ipv4.route-table",
+            str(NM_SPLIT_ROUTE_TABLE),
+            "ipv4.routing-rules",
+            ", ".join(routing_rules),
+        ]
     user = invoking_user().pw_name
     if re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]*", user):
         args += ["connection.permissions", f"user:{user}"]
-    # `~.` plus a negative priority makes this link the exclusive DNS route in
-    # systemd-resolved. An Omarchy global DNS choice (`omarchy dns`) still wins;
-    # those public resolvers are then reached through the tunnel.
+    # `~.` plus negative priority makes this link the exclusive DNS route in systemd-resolved.
     for family, servers in (("ipv4", dns4), ("ipv6", dns6)):
         if servers:
             args += [f"{family}.dns", ",".join(servers), f"{family}.dns-search", "~."]
@@ -226,20 +340,20 @@ def nm_profile_args(peer_ip, server_key, server_host, server_port, dns_servers, 
     return args
 
 
-def nm_activate(profile_args, private_key, ip_binary, deadline):
-    """Add, key and activate the profile; roll back on every failure."""
+def nm_activate(profile_args, private_key, ip_binary, deadline, *, persist=False):
+    """Add, key (via stdin only) and activate the profile; roll back on every failure."""
     target = connection_uuid()
     key = validate_wireguard_key(private_key)
+    save_cmd = "save persistent" if persist else "save temporary"
     try:
         added = nmcli(profile_args, timeout=15)
         if added.returncode != 0:
             raise RuntimeError(clean_command_error(added.stderr or added.stdout, "Could not create the VPN connection"))
-        # Omarchy's network panel uses the same rule: secrets go through the
-        # scriptable editor on stdin, because argv is world-readable in /proc.
+        # Private key goes ONLY via scriptable stdin editor, never argv or disk.
         keyed = nmcli(
             ["connection", "edit", "uuid", target],
             timeout=15,
-            input_data=f"set wireguard.private-key {key}\nsave temporary\nquit\n",
+            input_data=f"set wireguard.private-key {key}\n{save_cmd}\nquit\n",
         )
         if keyed.returncode != 0:
             raise RuntimeError("Could not store the WireGuard key in NetworkManager")
@@ -263,11 +377,46 @@ def nm_activate(profile_args, private_key, ip_binary, deadline):
         raise RuntimeError(message) from exc
 
 
-def connect(country_code="PT", server_type="traffic", city=None, config_path=None, server=None):
+def connect(
+    country_code="PT",
+    server_type="traffic",
+    city=None,
+    config_path=None,
+    server=None,
+    *,
+    nospy_only=False,
+    exclude_servers=None,
+    split_lan=False,
+    split_tailscale=False,
+    split_docker=False,
+    custom_cidrs=None,
+    dns_preset="cyberghost",
+    custom_dns=None,
+    persist=False,
+):
     """Roll back cancellation through the entire connection publication boundary."""
     replacement = {"started": False}
+    extra_kwargs = {}
+    if nospy_only:
+        extra_kwargs["nospy_only"] = nospy_only
+    if exclude_servers:
+        extra_kwargs["exclude_servers"] = exclude_servers
+    if split_lan:
+        extra_kwargs["split_lan"] = split_lan
+    if split_tailscale:
+        extra_kwargs["split_tailscale"] = split_tailscale
+    if split_docker:
+        extra_kwargs["split_docker"] = split_docker
+    if custom_cidrs:
+        extra_kwargs["custom_cidrs"] = custom_cidrs
+    if dns_preset != "cyberghost":
+        extra_kwargs["dns_preset"] = dns_preset
+    if custom_dns:
+        extra_kwargs["custom_dns"] = custom_dns
+    if persist:
+        extra_kwargs["persist"] = persist
     try:
-        return _connect(country_code, server_type, city, config_path, server, replacement)
+        return _connect(country_code, server_type, city, config_path, server, replacement, **extra_kwargs)
     except OperationCancelled as exc:
         if replacement["started"]:
             problems = nm_remove_profile(system_binary("ip"))
@@ -276,8 +425,25 @@ def connect(country_code="PT", server_type="traffic", city=None, config_path=Non
         raise
 
 
-def _connect(country_code, server_type, city, config_path, server, replacement):
-    """Negotiate a CyberGhost peer and activate it as an in-memory NM connection."""
+def _connect(
+    country_code,
+    server_type,
+    city,
+    config_path,
+    server,
+    replacement,
+    *,
+    nospy_only=False,
+    exclude_servers=None,
+    split_lan=False,
+    split_tailscale=False,
+    split_docker=False,
+    custom_cidrs=None,
+    dns_preset="cyberghost",
+    custom_dns=None,
+    persist=False,
+):
+    """Negotiate a CyberGhost peer and activate it as an NM WireGuard connection."""
     if os.geteuid() == 0:
         raise RuntimeError("Run CyberGhost as your desktop user; NetworkManager authorizes the connection.")
     deadline = time.monotonic() + NATIVE_CONNECT_BUDGET_SECONDS
@@ -293,26 +459,40 @@ def _connect(country_code, server_type, city, config_path, server, replacement):
     account = load_account(config_path)
     token, secret = account["token"], account["secret"]
     priv_key, pub_key = generate_wireguard_keys()
-    cc, candidates = select_native_candidates(country_code, server_type, city, server, session=account)
+    cc, candidates = select_native_candidates(
+        country_code,
+        server_type,
+        city,
+        server,
+        session=account,
+        nospy_only=nospy_only,
+        exclude_servers=exclude_servers,
+    )
     addkey_data, connected_host = exchange_wireguard_key(candidates, pub_key, token, secret, cc, deadline)
 
-    # A missing field gets the documented compatibility defaults. An explicit
-    # empty field is invalid: never activate without a VPN DNS configuration.
-    raw_dns = addkey_data["dns_servers"] if "dns_servers" in addkey_data else ["10.0.0.243", "10.0.0.242", "1.1.1.1"]
-    dns_servers = validate_dns_servers(raw_dns, require_nonempty=True)
+    dns_servers = resolve_dns_servers(addkey_data, dns_preset=dns_preset, custom_dns=custom_dns)
     server_ip = validate_endpoint_host(addkey_data.get("server_ip") or connected_host)
     server_port = validate_port(addkey_data.get("server_port", 1337))
     peer_ip = validate_ip(addkey_data.get("peer_ip", ""))
     server_key = validate_wireguard_key(addkey_data.get("server_key", ""))
-    profile_args = nm_profile_args(peer_ip, server_key, server_ip, server_port, dns_servers)
+    profile_args = nm_profile_args(
+        peer_ip,
+        server_key,
+        server_ip,
+        server_port,
+        dns_servers,
+        split_lan=split_lan,
+        split_tailscale=split_tailscale,
+        split_docker=split_docker,
+        custom_cidrs=custom_cidrs,
+        persist=persist,
+    )
 
-    # Before this boundary cancellation leaves any existing session untouched.
     replacement["started"] = True
-    # Replace a previous session of our own profile; nothing else is touched.
     problems = nm_remove_profile(ip_binary)
     if problems:
         raise RuntimeError("Cannot replace the existing CyberGhost connection: " + "; ".join(problems))
-    nm_activate(profile_args, priv_key, ip_binary, deadline)
+    nm_activate(profile_args, priv_key, ip_binary, deadline, persist=persist)
 
     print("VPN connection established.")
     print(f"Connected to {cc} via {connected_host} (IP: {server_ip})")
@@ -323,6 +503,9 @@ def _connect(country_code, server_type, city, config_path, server, replacement):
         "server_ip": server_ip,
         "protocol": "wireguard",
         "server_type": server_type,
+        "dns_preset": dns_preset,
+        "persist": bool(persist),
+        "split_tunnel": bool(split_lan or split_tailscale or split_docker or custom_cidrs),
     }
 
 
@@ -335,7 +518,6 @@ def disconnect():
         raise LegacyTunnelError(LEGACY_TUNNEL_MESSAGE)
     state = nm_state_or_none()
     if state is None and _interface_state(ip_binary) is False:
-        # Nothing to remove, and NetworkManager is not there to ask.
         print("No VPN connections found.")
         return {"backend": "networkmanager", "connected": False}
     was_up = bool(state)
@@ -347,7 +529,7 @@ def disconnect():
 
 
 def interface_counters():
-    """Read world-readable kernel counters; handshake age needs CAP_NET_ADMIN."""
+    """Read world-readable kernel counters directly from sysfs (<0.2 ms)."""
     counters = {}
     for name in ("rx_bytes", "tx_bytes"):
         try:
@@ -358,6 +540,15 @@ def interface_counters():
         if value.isdigit():
             counters[name] = int(value)
     return counters
+
+
+def interface_operstate():
+    """Read kernel operstate directly from sysfs without spawning a subprocess."""
+    try:
+        with open(f"/sys/class/net/{INTERFACE}/operstate", encoding="ascii") as stream:
+            return stream.read(32).strip()
+    except OSError:
+        return ""
 
 
 def format_bytes(count):
@@ -375,11 +566,151 @@ def nm_endpoint():
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired, RuntimeError):
         return ""
     match = re.search(r"endpoint=(\S+)", result.stdout or "") if result.returncode == 0 else None
-    # `nmcli -g` escapes the separator characters inside values.
     return match.group(1).replace("\\:", ":")[:64] if match else ""
 
 
-def status(as_json=False):
+def fetch_public_ip_info(timeout=5.0):
+    """Fetch observed egress IPv4 metadata using 100% stdlib HTTPS (ipwho.is -> ipify fallback)."""
+    pool = default_pool()
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    try:
+        res = pool.request(
+            "GET",
+            "https://ipwho.is/?type=ipv4",
+            headers=headers,
+            timeout=(min(3.0, timeout), timeout),
+            max_bytes=8192,
+            reuse=False,
+        )
+        if res.status_code == 200:
+            data = json.loads(res._cyberghost_body.decode("utf-8"))
+            if isinstance(data, dict) and data.get("success") is not False and data.get("ip"):
+                ip = validate_ip(str(data["ip"]))
+                raw_conn = data.get("connection")
+                conn = raw_conn if isinstance(raw_conn, dict) else {}
+                cc = str(data.get("country_code") or "").strip().upper()
+                return {
+                    "ip": ip,
+                    "city": str(data.get("city") or "").strip()[:64],
+                    "country": cc if re.fullmatch(r"[A-Z]{2}", cc) else "",
+                    "org": str(conn.get("org") or conn.get("isp") or data.get("org") or "").strip()[:128],
+                    "source": "ipwho.is",
+                }
+    except (HttpError, OSError, RuntimeError, ValueError):
+        pass
+
+    try:
+        res = pool.request(
+            "GET",
+            "https://api.ipify.org?format=json",
+            headers=headers,
+            timeout=(min(3.0, timeout), timeout),
+            max_bytes=2048,
+            reuse=False,
+        )
+        if res.status_code == 200:
+            data = json.loads(res._cyberghost_body.decode("utf-8"))
+            if isinstance(data, dict) and data.get("ip"):
+                return {
+                    "ip": validate_ip(str(data["ip"])),
+                    "city": "",
+                    "country": "",
+                    "org": "",
+                    "source": "ipify",
+                }
+    except (HttpError, OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False):
+    """Unprivileged 4-pill leak integrity check (<15 ms locally without IP fetch).
+
+    Checks:
+      1. IPv4 default route (`ip -j route get 1.1.1.1`) -> dev == cyberghost
+      2. IPv6 trap (`ip -j -6 route get 2606:4700:4700::1111`) -> dev == cyberghost or unreachable
+      3. DNS routing domain (`resolvectl status cyberghost`) -> contains `~.`
+      4. Egress exit check -> observed public IP country matches expected country
+    """
+    ip_bin = None
+    try:
+        ip_bin = system_binary("ip")
+    except (FileNotFoundError, RuntimeError):
+        pass
+
+    # 1. IPv4 Route
+    route_ok = False
+    route_dev = ""
+    if ip_bin:
+        try:
+            r4 = run_bounded([ip_bin, "-j", "route", "get", "1.1.1.1"], timeout=3, max_output_bytes=8192)
+            if r4.returncode == 0:
+                parsed = json.loads(r4.stdout or "[]")
+                if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                    route_dev = str(parsed[0].get("dev") or "")
+                    route_ok = route_dev == INTERFACE
+        except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError):
+            pass
+
+    # 2. IPv6 Trapped
+    ipv6_ok = False
+    ipv6_dev = ""
+    if ip_bin:
+        try:
+            r6 = run_bounded(
+                [ip_bin, "-j", "-6", "route", "get", "2606:4700:4700::1111"], timeout=3, max_output_bytes=8192
+            )
+            if r6.returncode != 0:
+                # No external IPv6 route = cannot leak over IPv6.
+                ipv6_ok = True
+                ipv6_dev = "blocked"
+            else:
+                parsed6 = json.loads(r6.stdout or "[]")
+                if isinstance(parsed6, list) and parsed6 and isinstance(parsed6[0], dict):
+                    ipv6_dev = str(parsed6[0].get("dev") or "")
+                    ipv6_ok = ipv6_dev == INTERFACE
+        except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError):
+            pass
+
+    # 3. DNS ~. exclusive domain
+    dns_ok = False
+    dns_detail = ""
+    try:
+        resolvectl = system_binary("resolvectl")
+        rd = run_bounded([resolvectl, "status", INTERFACE], timeout=3, max_output_bytes=16384)
+        if rd.returncode == 0:
+            text = rd.stdout or ""
+            dns_ok = "~." in text
+            m = re.search(r"Current DNS Server:\s*(\S+)", text)
+            dns_detail = m.group(1) if m else ("~." if dns_ok else "no ~.")
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired, RuntimeError):
+        pass
+
+    # 4. Egress exit country
+    ip_info = cached_ip_info
+    if fetch_ip or ip_info is None:
+        fresh = fetch_public_ip_info(timeout=4.0)
+        if fresh is not None:
+            ip_info = fresh
+    exit_info = ip_info if isinstance(ip_info, dict) else {}
+    exit_country = str(exit_info.get("country") or "").upper()
+    exp = str(expected_country or "").strip().upper()
+    if exp == "UK":
+        exp = "GB"
+    exit_ok = bool(exit_country) and (not exp or exit_country == exp)
+
+    return {
+        "ok": route_ok and ipv6_ok and dns_ok and (exit_ok if ip_info else True),
+        "route": {"ok": route_ok, "dev": route_dev or "none"},
+        "ipv6": {"ok": ipv6_ok, "dev": ipv6_dev or "none"},
+        "dns": {"ok": dns_ok, "server": dns_detail},
+        "exit": {"ok": exit_ok, "country": exit_country, "expected": exp, "ip": exit_info.get("ip", "")},
+        "checked_at": int(time.time()),
+    }
+
+
+def status_dict():
+    """Return structured status dictionary."""
     state = nm_state_or_none() or ""
     link = _interface_state(system_binary("ip"))
     if state:
@@ -405,11 +736,19 @@ def status(as_json=False):
         endpoint = nm_endpoint()
         if endpoint:
             result["endpoint"] = endpoint
+    return result
+
+
+def status(as_json=False):
+    result = status_dict()
+    backend = result["backend"]
+    connected = result["connected"]
+    state = result["state"]
 
     if as_json:
         print(json.dumps(result))
     elif backend == "legacy":
-        print("VPN connection found (previous root helper).")
+        print("VPN connection found (unmanaged interface).")
     elif connected:
         print("VPN connection found.")
         print(f"Interface: {INTERFACE}")
@@ -423,11 +762,7 @@ def status(as_json=False):
 
 
 def logout():
-    """Forget this plugin's device credentials, disconnecting our tunnel first.
-
-    Only ~/.cyberghost/native.ini is removed. The vendor CLI's config.ini is
-    not ours to delete; the result reports when it still provides an account.
-    """
+    """Forget this plugin's device credentials, disconnecting our tunnel first."""
     if os.geteuid() == 0:
         raise RuntimeError("Run CyberGhost as your desktop user.")
     disconnected = False
@@ -439,7 +774,6 @@ def logout():
             disconnected = disconnect()["connected"] is False
     path = validate_user_config_path(user_config_path())
     try:
-        # unlink removes a symlink itself, never its target.
         os.unlink(path)
         removed = True
     except FileNotFoundError:

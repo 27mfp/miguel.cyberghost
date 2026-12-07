@@ -91,12 +91,12 @@ TestCase {
   }
 
   function test_vendorCliAccountIsShownButNotDeleted() {
-    // The vendor CLI config carries no plugin session, so no live list.
+    // The vendor CLI config carries no plugin session, so live load needs relink.
     account.accountSource = "legacy"
     account.serverList = "probe"
     var section = createTemporaryObject(factory, this)
     verify(!findChild(section, "logoutButton").visible)
-    compare(findChild(section, "accountSourceText").text, "CyberGhost CLI config")
+    compare(findChild(section, "accountSourceText").text, "CyberGhost CLI config · relink for live load")
   }
 
   function test_privacyModeMasksTheAccountName() {
@@ -109,13 +109,13 @@ TestCase {
   function test_serverListStateIsShownWithoutPrompting() {
     var section = createTemporaryObject(factory, this)
     var caption = findChild(section, "accountSourceText")
-    compare(caption.text, "This device · live servers")
+    compare(caption.text, "This device · live load")
     account.syncingServers = true
     account.syncProgress = "12/94"
     compare(caption.text, "This device · syncing servers 12/94")
     account.syncingServers = false
     account.serverList = "probe"
-    compare(caption.text, "This device")
+    compare(caption.text, "This device · relink for live load")
     verify(findChild(section, "accountRelinkHint").visible)
     verify(findChild(section, "accountRelink").visible)
     account.serverList = "live"

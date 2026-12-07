@@ -1,10 +1,12 @@
-"""Endpoint candidate selection, reachability probing and key exchange."""
+"""Endpoint candidate selection, reachability/RTT probing and hedged key exchange."""
 
+import concurrent.futures
 import multiprocessing
 import multiprocessing.connection
 import re
 import signal
 import socket
+import threading
 import time
 from typing import Any, cast
 
@@ -15,11 +17,13 @@ from .constants import (
     ENDPOINT_PROBE_BUDGET_SECONDS,
     ENDPOINT_PROBE_GRACE_SECONDS,
     ENDPOINT_PROBE_TIMEOUT_SECONDS,
+    HEDGED_ADDKEY_STAGGER_SECONDS,
     MAX_NATIVE_CANDIDATES,
 )
-from .server_data import known_servers, live_server_inventory, probe_sample, session_usable
+from .http_pool import HttpError
+from .server_data import extract_city_slug, is_nospy, known_servers, live_server_inventory, probe_sample, session_usable
 from .system import clean_command_error, response_json
-from .transport import api_get, load_requests
+from .transport import api_get
 from .validation import validate_country_code, validate_endpoint_host, validate_server_selector
 from .vendor import get_servers_for_country
 
@@ -28,19 +32,25 @@ def _slug(name):
     return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
 
-def select_native_candidates(country_code, server_type="traffic", city=None, server=None, session=None):
+def select_native_candidates(
+    country_code,
+    server_type="traffic",
+    city=None,
+    server=None,
+    session=None,
+    nospy_only=False,
+    exclude_servers=None,
+):
     """Select validated, bounded native WireGuard endpoint candidates.
 
-    Order: an explicit server; the vendor CLI's inventory; CyberGhost's live
-    list (session token); probing real names from the user's cache (filled
-    by the background sync); and, only as a last resort, a guessed rack pool.
+    Supports city filtering, NoSpy preference/filter, and Quick-Hop IP rotation
+    via ``exclude_servers`` (excluding the currently active host).
     """
     cc = validate_country_code(country_code)
     selected_server = validate_server_selector(server) if server else None
-    cli_servers = [] if city or selected_server else get_servers_for_country(cc, server_type)
-    # The vendor CLI's inventory wins when installed; otherwise ask CyberGhost's
-    # API directly with the saved session, before falling back to probing.
-    live_servers = None if city or selected_server or cli_servers else live_server_inventory(cc, session)
+    excluded = {str(item).strip().lower().removesuffix(".cg-dialup.net") for item in (exclude_servers or ()) if item}
+    cli_servers = [] if city or selected_server or nospy_only else get_servers_for_country(cc, server_type)
+    live_servers = None if selected_server or cli_servers else live_server_inventory(cc, session)
 
     if city:
         city_slug = _slug(city)
@@ -49,35 +59,56 @@ def select_native_candidates(country_code, server_type="traffic", city=None, ser
     elif cli_servers:
         city_slug = _slug(cli_servers[0]["city"])
     else:
-        raise RuntimeError(
-            f"No known WireGuard city for country '{cc}'. Install the cyberghostvpn CLI for full country coverage."
-        )
+        raise RuntimeError(f"No known WireGuard city for country '{cc}'.")
 
-    # Prefer live load data; retain static candidates only when the CLI is
-    # unavailable. Always cap the list so a dead inventory cannot stretch a
-    # connect operation beyond its caller's expectations.
+    def _filter_list(items):
+        filtered = list(items)
+        if city:
+            city_matches = [name for name in filtered if _slug(extract_city_slug(name)) == city_slug]
+            if city_matches:
+                filtered = city_matches
+        if nospy_only:
+            nospy_matches = [name for name in filtered if is_nospy(name)]
+            if nospy_matches:
+                filtered = nospy_matches
+        if excluded:
+            rotated = [name for name in filtered if name not in excluded]
+            if rotated:
+                filtered = rotated
+        return filtered
+
     if selected_server:
         candidates = [selected_server]
     elif cli_servers:
-        candidates = [item["server"] for item in cli_servers]
+        candidates = _filter_list([item["server"] for item in cli_servers])
     elif live_servers:
-        candidates = live_servers
+        candidates = _filter_list(live_servers)
     else:
         reachable = []
         known = known_servers(cc)
         if known == []:
             raise RuntimeError(f"CyberGhost lists no WireGuard servers for {cc}. Choose another country.")
         if known:
-            reachable = reachable_endpoints([f"{name}.cg-dialup.net" for name in probe_sample(known)])
+            known_filtered = _filter_list(known)
+            if known_filtered:
+                reachable = reachable_endpoints(
+                    [f"{name}.cg-dialup.net" for name in probe_sample(known_filtered, nospy_only=nospy_only)]
+                )
         if not reachable:
-            # Last resort for countries the sync has not fetched yet.
-            pool = [f"{city_slug}-s{rack}-i{idx}.cg-dialup.net" for rack in DIALUP_RACKS for idx in DIALUP_INSTANCES]
+            prefix = f"nospy{city_slug}" if nospy_only else city_slug
+            pool = [
+                f"{prefix}-s{rack}-i{idx}.cg-dialup.net"
+                for rack in DIALUP_RACKS
+                for idx in DIALUP_INSTANCES
+                if f"{prefix}-s{rack}-i{idx}" not in excluded
+            ]
+            if not pool:
+                pool = [
+                    f"{city_slug}-s{rack}-i{idx}.cg-dialup.net" for rack in DIALUP_RACKS for idx in DIALUP_INSTANCES
+                ]
             reachable = reachable_endpoints(pool)
         if not reachable:
-            raise RuntimeError(
-                f"No reachable CyberGhost servers found for {cc}. "
-                "Try another country, or install the cyberghostvpn CLI for its live server list."
-            )
+            raise RuntimeError(f"No reachable CyberGhost servers found for {cc}. Try another country.")
         candidates = [host[: -len(".cg-dialup.net")] for host in reachable]
 
     unique: list[str] = []
@@ -111,11 +142,10 @@ def _probe_worker(host, output):
         output.close()
 
 
-def reachable_endpoints(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS):
-    """Probe DNS/TCP in killable workers within a total deadline, without credentials."""
+def reachable_endpoints_with_rtt(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS):
+    """Probe DNS/TCP in killable workers within a total deadline. Returns [(host, rtt_ms), ...]."""
     if not hosts or budget <= 0:
         return []
-    # Omarchy is Linux. Explicit fork also keeps worker startup inexpensive.
     context = multiprocessing.get_context("fork")
     deadline = time.monotonic() + budget
     first_answer_at = None
@@ -160,7 +190,7 @@ def reachable_endpoints(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPO
                     reader.close()
                 process.join(timeout=0)
                 if latency is not None:
-                    answered.append((host, latency))
+                    answered.append((host, round(latency * 1000.0, 1)))
                     if first_answer_at is None:
                         first_answer_at = time.monotonic()
                 if len(answered) >= MAX_NATIVE_CANDIDATES or time.monotonic() >= limit:
@@ -169,7 +199,6 @@ def reachable_endpoints(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPO
                 if next_host is not None:
                     start_worker(next_host)
     finally:
-        # Kill all workers before joining any: no resolver can hold process exit.
         for process in workers:
             if process.is_alive():
                 process.kill()
@@ -178,15 +207,73 @@ def reachable_endpoints(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPO
             process.close()
         for reader in pending:
             reader.close()
-    return [host for host, _ in sorted(answered, key=lambda item: item[1])]
+    return sorted(answered, key=lambda item: item[1])
+
+
+def reachable_endpoints(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS):
+    """Probe DNS/TCP and return reachable hostnames fastest-first."""
+    return [host for host, _ in reachable_endpoints_with_rtt(hosts, budget=budget, grace=grace)]
+
+
+def probe_favorite_countries(country_codes, budget=2.2):
+    """Lazily measure TCP:1337 RTT (ms) for at most 6 favorite/active countries.
+
+    Never sweeps the full 94-country list; probes 2-3 sample hosts per requested
+    country in parallel using lightweight threads with tight socket timeouts.
+    """
+    unique_codes: list[str] = []
+    for raw in country_codes:
+        try:
+            cc = validate_country_code(raw)
+        except ValueError:
+            continue
+        if cc not in unique_codes:
+            unique_codes.append(cc)
+        if len(unique_codes) >= 7:
+            break
+
+    if not unique_codes:
+        return {}
+
+    host_to_cc: dict[str, str] = {}
+    for cc in unique_codes:
+        known = known_servers(cc)
+        if known:
+            sample = probe_sample(known, size=2)
+            for name in sample:
+                host_to_cc[f"{name}.cg-dialup.net"] = cc
+        else:
+            city = DIALUP_CITY_MAP.get(cc)
+            if city:
+                for rack in (401, 405, 408):
+                    host_to_cc[f"{city}-s{rack}-i01.cg-dialup.net"] = cc
+
+    if not host_to_cc:
+        return {}
+
+    results: dict[str, dict[str, Any]] = {}
+    lock = threading.Lock()
+    timeout = min(1.5, max(0.3, float(budget)))
+
+    def check_one(host):
+        h, seconds = _probe_endpoint(host, port=1337, timeout=timeout)
+        if seconds is None:
+            return
+        rtt_ms = max(1, int(round(seconds * 1000.0)))
+        cc = host_to_cc[h]
+        with lock:
+            prev = results.get(cc)
+            if prev is None or rtt_ms < prev["rtt_ms"]:
+                results[cc] = {"rtt_ms": rtt_ms, "host": h.removesuffix(".cg-dialup.net")}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(host_to_cc))) as pool:
+        futures = [pool.submit(check_one, h) for h in host_to_cc]
+        concurrent.futures.wait(futures, timeout=budget)
+    return results
 
 
 def probe_servers(country_codes, session=None):
-    """Reachability report per country, for diagnostics.
-
-    The probe itself sends no credentials. With a usable session it also lists
-    what CyberGhost's own server API returns, to compare the two.
-    """
+    """Reachability report per country, preserving RTT in ms."""
     report: dict[str, dict[str, Any]] = {}
     for code in country_codes:
         cc = validate_country_code(code)
@@ -209,50 +296,105 @@ def probe_servers(country_codes, session=None):
     return report
 
 
+def _try_addkey(host, pub_key, token, secret, deadline):
+    """Attempt one /addKey exchange. Returns (data, safe_host, error_msg, fatal_auth)."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None, None, "WireGuard connection attempt timed out", False
+    safe_host = validate_endpoint_host(host)
+    url = f"https://{safe_host}:1337/addKey"
+    try:
+        response = api_get(
+            url,
+            {"pubkey": pub_key},
+            token,
+            secret,
+            timeout=(min(3.5, remaining), min(3.5, remaining)),
+            deadline=deadline,
+        )
+        if response.status_code == 200:
+            data = response_json(response)
+            if data.get("status") == "OK" and data.get("server_key"):
+                return data, safe_host, None, False
+            if "error" in data:
+                return None, None, str(data.get("error"))[:256], False
+            return None, None, "CyberGhost returned an incomplete key exchange response", False
+        if response.status_code in (401, 403):
+            return (
+                None,
+                None,
+                "Authentication failed. Verify your CyberGhost subscription, then use Link account "
+                "in the plugin to refresh your device credentials.",
+                True,
+            )
+        return None, None, f"CyberGhost API returned HTTP {response.status_code}", False
+    except (HttpError, OSError) as req_err:
+        return None, None, clean_command_error(req_err, "Network request failed")[:256], False
+    except RuntimeError as api_err:
+        return None, None, clean_command_error(api_err, "CyberGhost API request failed")[:256], False
+
+
 def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, deadline):
-    """Perform bounded key exchange against the selected endpoint candidates."""
-    requests = load_requests()
+    """Perform bounded hedged 2-way key exchange against the selected endpoint candidates.
+
+    Candidate 0 starts immediately; if it has not answered within 250 ms and a
+    second candidate exists, candidate 1 is hedged in parallel and the first
+    valid 200 OK wins. Remaining candidates run sequentially if both fail.
+    """
     addkey_data = None
     connected_host = None
     last_error_msg = None
+    cand_list = list(candidates)
 
-    for host in candidates:
+    # Hedged 2-way fast path for the first two candidates
+    start_idx = 0
+    if len(cand_list) >= 2 and (deadline - time.monotonic()) > 0.3:
+        start_idx = 2
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f0 = pool.submit(_try_addkey, cand_list[0], pub_key, token, secret, deadline)
+            done, _ = concurrent.futures.wait({f0}, timeout=HEDGED_ADDKEY_STAGGER_SECONDS)
+            if done:
+                data, host, err, fatal = f0.result()
+                if fatal:
+                    raise RuntimeError(err)
+                if data is not None:
+                    return data, host
+                last_error_msg = err
+                start_idx = 1  # f0 failed fast; try cand_list[1] next sequentially
+            else:
+                f1 = pool.submit(_try_addkey, cand_list[1], pub_key, token, secret, deadline)
+                pending = {f0, f1}
+                while pending:
+                    rem = max(0.05, deadline - time.monotonic())
+                    finished, pending = concurrent.futures.wait(
+                        pending, timeout=rem, return_when=concurrent.futures.FIRST_COMPLETED
+                    )
+                    if not finished:
+                        last_error_msg = "WireGuard connection attempt timed out"
+                        break
+                    for fut in finished:
+                        data, host, err, fatal = fut.result()
+                        if fatal:
+                            raise RuntimeError(err)
+                        if data is not None:
+                            return data, host
+                        if err:
+                            last_error_msg = err
+
+    for host in cand_list[start_idx:]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             last_error_msg = "WireGuard connection attempt timed out"
             break
-        safe_host = validate_endpoint_host(host)
-        url = f"https://{safe_host}:1337/addKey"
-        try:
-            response = api_get(
-                url,
-                {"pubkey": pub_key},
-                token,
-                secret,
-                timeout=(min(3.5, remaining), min(3.5, remaining)),
-                deadline=deadline,
-            )
-            if response.status_code == 200:
-                data = response_json(response)
-                if data.get("status") == "OK" and data.get("server_key"):
-                    addkey_data = data
-                    connected_host = safe_host
-                    break
-                if "error" in data:
-                    last_error_msg = str(data.get("error"))[:256]
-            elif response.status_code in (401, 403):
-                raise RuntimeError(
-                    "Authentication failed. Verify your CyberGhost subscription, then use Link account "
-                    "in the plugin to refresh your device credentials."
-                )
-            else:
-                last_error_msg = f"CyberGhost API returned HTTP {response.status_code}"
-        except requests.exceptions.RequestException as req_err:
-            last_error_msg = clean_command_error(req_err, "Network request failed")[:256]
-        except RuntimeError as api_err:
-            # TLS/response validation errors are expected when the vendor
-            # rotates its native dialup inventory. Try the remaining hosts.
-            last_error_msg = clean_command_error(api_err, "CyberGhost API request failed")[:256]
+        data, ok_host, err, fatal = _try_addkey(host, pub_key, token, secret, deadline)
+        if fatal:
+            raise RuntimeError(err)
+        if data is not None:
+            addkey_data = data
+            connected_host = ok_host
+            break
+        if err:
+            last_error_msg = err
 
     if not addkey_data:
         err = f"Could not establish WireGuard key exchange with CyberGhost servers in {country_code}."

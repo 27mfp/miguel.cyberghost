@@ -6,8 +6,8 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// The shell owns lifecycle and placement. All visual work starts on first
-// open, while the NetworkManager service remains available in BarWidget.qml.
+// Responsive KeyboardPanel (420px preferred, adapts cleanly down to 320px).
+// Notifies Service.qml on open/close so sysfs telemetry runs at 1Hz ONLY while open!
 Panel {
   id: root
   moduleName: "miguel.cyberghost"
@@ -17,26 +17,32 @@ Panel {
   required property var cyberghost
   property var anchorItem: null
   property var hostWidget: null
-  property real preferredContentWidth: 370
+  property real preferredContentWidth: 420
   property real maximumContentHeight: 620
   readonly property var barIdentity: hostWidget || root
   readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
-  readonly property bool reduceMotion: Style.reduceMotion || !!setting("reduceMotion", false)
+  readonly property bool reduceMotion: Style.reduceMotion || !!(cyberghost && cyberghost.reduceMotionSetting) || !!setting("reduceMotion", false)
   readonly property var visualContent: panel.loadedContent
 
   function switchPanel(direction) {
     return bar && typeof bar.switchPanelFrom === "function" ? bar.switchPanelFrom(barIdentity, direction) : false
   }
 
-  // These shortcuts fire only with focus on the panel viewport, never inside
-  // search fields, tabs, account controls or the country dropdown.
   function handleShortcut(event) {
     if (!cyberghost || !cyberghost.setupDone)
       return false
     const key = (event.text || "").toLowerCase()
     if (key === "t" && !cyberghost.busy && !cyberghost.statusUnknown) {
       cyberghost.toggle()
+      return true
+    }
+    if (key === "/" && visualContent && visualContent.dashboard) {
+      visualContent.dashboard.openCountrySearch()
+      return true
+    }
+    if (key === "n" && cyberghost.connected && !cyberghost.busy) {
+      cyberghost.hopIp()
       return true
     }
     if (key === "c" && visualContent && visualContent.dashboard) {
@@ -62,16 +68,22 @@ Panel {
   }
 
   onOpenedChanged: {
+    if (cyberghost && typeof cyberghost.setPanelOpen === "function") {
+      cyberghost.setPanelOpen(root.opened)
+    }
     if (root.opened && cyberghost) {
       panel.ensureContent()
       cyberghost.recheck()
-      cyberghost.refreshServers()
-      cyberghost.refreshIpInfo(true)
     } else if (!root.opened) {
       cleanupTransientState()
     }
   }
-  Component.onDestruction: cleanupTransientState()
+  Component.onDestruction: {
+    if (cyberghost && typeof cyberghost.setPanelOpen === "function") {
+      cyberghost.setPanelOpen(false)
+    }
+    cleanupTransientState()
+  }
 
   function close() {
     cleanupTransientState()
@@ -108,23 +120,6 @@ Panel {
         interactive: contentHeight > height
         clip: true
         QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
-
-        Connections {
-          target: viewport.Window.window
-          function onActiveFocusItemChanged() {
-            const window = viewport.Window.window
-            if (!window || !window.activeFocusItem) return
-            const item = window.activeFocusItem
-            let ancestor = item
-            while (ancestor && ancestor !== dash) ancestor = ancestor.parent
-            if (ancestor !== dash) return
-            const point = item.mapToItem(dash, 0, 0)
-            if (point.y < viewport.contentY)
-              viewport.contentY = Math.max(0, point.y)
-            else if (point.y + item.height > viewport.contentY + viewport.height)
-              viewport.contentY = Math.min(Math.max(0, viewport.contentHeight - viewport.height), point.y + item.height - viewport.height)
-          }
-        }
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {

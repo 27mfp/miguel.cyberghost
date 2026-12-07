@@ -1,0 +1,652 @@
+#!/usr/bin/python3 -Es
+"""Persistent 100% stdlib NDJSON daemon for CyberGhost VPN (Omarchy 4.5+).
+
+Architecture:
+- Zero external Python dependencies (100% stdlib).
+- Zero polling spawns: listens to NetworkManager via a single read-only
+  `gdbus monitor` subprocess and reads interface counters directly from sysfs.
+- Adaptive sysfs telemetry: 1 Hz only when panelOpen && connected, 0.1 Hz when
+  panel closed & connected, and 0 Hz when disconnected.
+- Triple orphan protection (0 marketplace capabilities):
+  1. Linux PR_SET_PDEATHSIG(SIGTERM) on daemon and child gdbus monitor.
+  2. Blocking stdin EOF watcher exits cleanly in <1 ms if parent dies.
+  3. Graceful {"op": "shutdown"} command and SIGTERM/SIGINT handlers.
+"""
+
+from __future__ import annotations
+
+import configparser
+import contextlib
+import ctypes
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+# Ensure repo-local `cyberghost` package resolves cleanly under `-I` / `-Es`.
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from cyberghost.credentials import load_account  # noqa: E402
+from cyberghost.http_pool import default_pool  # noqa: E402
+from cyberghost.networkmanager import (  # noqa: E402
+    active_wifi_ssid,
+    connect,
+    disconnect,
+    fetch_public_ip_info,
+    format_bytes,
+    interface_counters,
+    interface_operstate,
+    logout,
+    run_integrity_audit,
+    status_dict,
+)
+from cyberghost.onboarding import check_dict, register  # noqa: E402
+from cyberghost.server_data import (  # noqa: E402
+    clear_memory_caches,
+    known_country_inventory,
+    live_server_inventory,
+    session_usable,
+)
+from cyberghost.server_selection import probe_favorite_countries  # noqa: E402
+from cyberghost.system import clean_command_error, lifecycle_lock  # noqa: E402
+from cyberghost.validation import validate_country_code  # noqa: E402
+
+PR_SET_PDEATHSIG = 1
+
+
+def _set_pdeathsig() -> None:
+    """Ask the Linux kernel to send SIGTERM if our parent process exits."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+class CyberGhostDaemon:
+    """Line-delimited JSON daemon serving the Omarchy singleton Service.qml."""
+
+    def __init__(self, stdin_stream=None, stdout_stream=None, enable_gdbus: bool = True) -> None:
+        self._stdin = stdin_stream or sys.stdin
+        self._stdout = stdout_stream or sys.stdout
+        self._enable_gdbus = enable_gdbus
+        self._write_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._telemetry_wake = threading.Event()
+        self._nm_debounce_event = threading.Event()
+
+        self._panel_open: bool = False
+        self._connected: bool = False
+        self._active_country: str = ""
+        self._active_server: str = ""
+        self._connected_at: float = 0.0
+        self._expect_disconnect: bool = False
+        self._cached_ip_info: dict[str, Any] | None = None
+        self._last_audit: dict[str, Any] | None = None
+        self._last_ssid: str = ""
+
+        # Rate tracking for sysfs telemetry
+        self._prev_rx: int = -1
+        self._prev_tx: int = -1
+        self._prev_sample_at: float = 0.0
+
+        self._gdbus_proc: subprocess.Popen[str] | None = None
+        self._threads: list[threading.Thread] = []
+
+    def emit(self, payload: dict[str, Any]) -> None:
+        """Write one compact NDJSON line atomically to stdout."""
+        line = json.dumps(payload, separators=(",", ":")) + "\n"
+        with self._write_lock:
+            try:
+                self._stdout.write(line)
+                self._stdout.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                self._stop_event.set()
+
+    def _reply(self, req_id: Any, ok: bool, **fields: Any) -> None:
+        msg: dict[str, Any] = {"type": "response", "id": req_id, "ok": ok}
+        msg.update(fields)
+        self.emit(msg)
+
+    def _event(self, name: str, **fields: Any) -> None:
+        msg: dict[str, Any] = {"type": "event", "event": name}
+        msg.update(fields)
+        self.emit(msg)
+
+    def _start_gdbus_monitor(self) -> None:
+        """Watch NetworkManager D-Bus signals read-only (0 polling spawns)."""
+        if not self._enable_gdbus:
+            return
+        gdbus = shutil.which("gdbus")
+        if not gdbus:
+            return
+
+        def monitor_loop() -> None:
+            while not self._stop_event.is_set():
+                try:
+                    proc = subprocess.Popen(  # noqa: S603 - fixed read-only system binary
+                        [
+                            gdbus,
+                            "monitor",
+                            "--system",
+                            "--dest",
+                            "org.freedesktop.NetworkManager",
+                            "--object-path",
+                            "/org/freedesktop/NetworkManager",
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        preexec_fn=_set_pdeathsig,
+                    )
+                    self._gdbus_proc = proc
+                    if proc.stdout is None:
+                        continue
+                    for line in proc.stdout:
+                        if self._stop_event.is_set():
+                            break
+                        if any(
+                            token in line
+                            for token in (
+                                "ActiveConnections",
+                                "StateChanged",
+                                "PrimaryConnection",
+                                "PropertiesChanged",
+                                "DeviceAdded",
+                                "DeviceRemoved",
+                            )
+                        ):
+                            self._nm_debounce_event.set()
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.SubprocessError):
+                    if self._stop_event.is_set():
+                        break
+                    self._stop_event.wait(3.0)
+                finally:
+                    self._terminate_gdbus()
+
+        def debounce_loop() -> None:
+            while not self._stop_event.is_set():
+                if not self._nm_debounce_event.wait(timeout=1.0):
+                    continue
+                # Coalesce bursts of NM signals over 180 ms before checking once.
+                self._stop_event.wait(0.18)
+                self._nm_debounce_event.clear()
+                if self._stop_event.is_set():
+                    break
+                self._reconcile_status(trigger="dbus")
+
+        for target, name in ((monitor_loop, "nm-gdbus"), (debounce_loop, "nm-debounce")):
+            t = threading.Thread(target=target, name=name, daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def _terminate_gdbus(self) -> None:
+        proc = self._gdbus_proc
+        self._gdbus_proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+        except OSError:
+            pass
+
+    def _start_telemetry_loop(self) -> None:
+        """Adaptive sysfs counter reader: 1 Hz open+connected, 0.1 Hz closed+connected, 0 Hz disconnected."""
+
+        def loop() -> None:
+            while not self._stop_event.is_set():
+                with self._state_lock:
+                    connected = self._connected
+                    panel_open = self._panel_open
+                    connected_at = self._connected_at
+
+                if not connected:
+                    self._prev_rx = -1
+                    self._prev_tx = -1
+                    self._prev_sample_at = 0.0
+                    self._telemetry_wake.wait(timeout=30.0)
+                    self._telemetry_wake.clear()
+                    continue
+
+                now = time.monotonic()
+                counters = interface_counters()
+                operstate = interface_operstate()
+                if not counters and not operstate:
+                    # Interface vanished unexpectedly; trigger immediate NM reconciliation.
+                    self._nm_debounce_event.set()
+                    self._telemetry_wake.wait(timeout=0.5)
+                    self._telemetry_wake.clear()
+                    continue
+
+                rx = counters.get("rx_bytes", -1)
+                tx = counters.get("tx_bytes", -1)
+                rx_rate = -1.0
+                tx_rate = -1.0
+                if rx >= 0 and tx >= 0:
+                    if self._prev_sample_at > 0 and rx >= self._prev_rx and tx >= self._prev_tx:
+                        dt = now - self._prev_sample_at
+                        if dt >= 0.4:
+                            rx_rate = (rx - self._prev_rx) / dt
+                            tx_rate = (tx - self._prev_tx) / dt
+                    self._prev_rx = rx
+                    self._prev_tx = tx
+                    self._prev_sample_at = now
+
+                uptime_sec = int(max(0.0, now - connected_at)) if connected_at > 0 else 0
+                transfer = f"{format_bytes(rx)} received, {format_bytes(tx)} sent" if rx >= 0 and tx >= 0 else ""
+                self._event(
+                    "telemetry",
+                    rx_bytes=rx,
+                    tx_bytes=tx,
+                    rx_rate=round(rx_rate, 1) if rx_rate >= 0 else -1,
+                    tx_rate=round(tx_rate, 1) if tx_rate >= 0 else -1,
+                    operstate=operstate,
+                    transfer=transfer,
+                    uptime_sec=uptime_sec,
+                )
+
+                interval = 1.0 if panel_open else 10.0
+                self._telemetry_wake.wait(timeout=interval)
+                self._telemetry_wake.clear()
+
+        t = threading.Thread(target=loop, name="sysfs-telemetry", daemon=True)
+        t.start()
+        self._threads.append(t)
+
+    def _reconcile_status(self, trigger: str = "manual") -> dict[str, Any]:
+        st = status_dict()
+        ssid = active_wifi_ssid()
+        now_connected = bool(st.get("connected"))
+        unexpected_drop = False
+        transitioned = False
+
+        with self._state_lock:
+            was_connected = self._connected
+            if was_connected and not now_connected:
+                transitioned = True
+                if not self._expect_disconnect:
+                    unexpected_drop = True
+                self._expect_disconnect = False
+                self._connected_at = 0.0
+                self._active_server = ""
+            elif not was_connected and now_connected:
+                transitioned = True
+                self._connected_at = time.monotonic()
+            self._connected = now_connected
+            self._last_ssid = ssid
+            active_country = self._active_country if now_connected else ""
+            active_server = self._active_server if now_connected else ""
+            uptime_sec = (
+                int(max(0.0, time.monotonic() - self._connected_at)) if (now_connected and self._connected_at) else 0
+            )
+
+        self._telemetry_wake.set()
+        payload = {
+            **st,
+            "ssid": ssid,
+            "active_country": active_country,
+            "active_server": active_server,
+            "uptime_sec": uptime_sec,
+            "unexpected_drop": unexpected_drop,
+            "trigger": trigger,
+        }
+        self._event("status", **payload)
+
+        if transitioned:
+            threading.Thread(
+                target=self._refresh_ip_and_audit,
+                args=(now_connected, active_country),
+                daemon=True,
+            ).start()
+        return payload
+
+    def _refresh_ip_and_audit(self, connected: bool, expected_country: str) -> None:
+        info = fetch_public_ip_info(timeout=5.0)
+        if info is not None:
+            with self._state_lock:
+                self._cached_ip_info = info
+            self._event("ip_info", **info)
+        if connected:
+            audit = run_integrity_audit(expected_country=expected_country, cached_ip_info=info, fetch_ip=False)
+            with self._state_lock:
+                self._last_audit = audit
+            self._event("integrity_audit", **audit)
+
+    def handle_command(self, raw_cmd: dict[str, Any]) -> bool:
+        """Process one NDJSON command. Returns False when shutdown is requested."""
+        req_id = raw_cmd.get("id")
+        op = str(raw_cmd.get("op") or "").strip().lower()
+
+        if op == "shutdown":
+            self._reply(req_id, True, op="shutdown")
+            self.shutdown()
+            return False
+
+        if op == "set_ui_state":
+            panel_open = bool(raw_cmd.get("panelOpen", False))
+            with self._state_lock:
+                self._panel_open = panel_open
+            self._telemetry_wake.set()
+            self._reply(req_id, True, panelOpen=panel_open)
+            return True
+
+        if op == "status":
+            try:
+                st = self._reconcile_status(trigger="command")
+                with self._state_lock:
+                    ip_info = self._cached_ip_info
+                    audit = self._last_audit
+                self._reply(req_id, True, status=st, ip_info=ip_info, audit=audit)
+            except Exception as exc:
+                self._reply(req_id, False, error=clean_command_error(exc))
+            return True
+
+        if op == "onboarding_check":
+            try:
+                self._reply(req_id, True, onboarding=check_dict())
+            except Exception as exc:
+                self._reply(req_id, False, error=clean_command_error(exc))
+            return True
+
+        if op == "ip_info":
+
+            def run_ip():
+                info = fetch_public_ip_info(timeout=5.0)
+                if info is not None:
+                    with self._state_lock:
+                        self._cached_ip_info = info
+                    self._event("ip_info", **info)
+                    self._reply(req_id, True, ip_info=info)
+                else:
+                    self._reply(req_id, False, error="Could not determine public IP")
+
+            threading.Thread(target=run_ip, daemon=True).start()
+            return True
+
+        if op == "integrity_audit":
+
+            def run_audit():
+                try:
+                    with self._state_lock:
+                        exp = str(raw_cmd.get("expectedCountry") or self._active_country or "")
+                        cached_ip = self._cached_ip_info
+                    fetch_ip = bool(raw_cmd.get("fetchIp", False))
+                    audit = run_integrity_audit(expected_country=exp, cached_ip_info=cached_ip, fetch_ip=fetch_ip)
+                    with self._state_lock:
+                        self._last_audit = audit
+                    self._event("integrity_audit", **audit)
+                    self._reply(req_id, True, audit=audit)
+                except Exception as exc:
+                    self._reply(req_id, False, error=clean_command_error(exc))
+
+            threading.Thread(target=run_audit, daemon=True).start()
+            return True
+
+        if op == "servers":
+
+            def run_servers():
+                try:
+                    cc = validate_country_code(raw_cmd.get("country") or "PT")
+                    refresh = bool(raw_cmd.get("refresh", False))
+                    relink_required = False
+                    session = None
+                    try:
+                        session = load_account(None)
+                        relink_required = not session_usable(session.get("jwt", ""))
+                    except (OSError, RuntimeError, configparser.Error):
+                        pass
+                    if refresh and session and not relink_required:
+                        live_server_inventory(cc, session, detailed=True)
+                    inv = known_country_inventory(cc) or {
+                        "country": cc,
+                        "updated": 0,
+                        "servers": [],
+                        "cities": [],
+                        "nospy_count": 0,
+                    }
+                    inv["relink_required"] = relink_required
+                    self._reply(req_id, True, inventory=inv)
+                except Exception as exc:
+                    self._reply(req_id, False, error=clean_command_error(exc))
+
+            threading.Thread(target=run_servers, daemon=True).start()
+            return True
+
+        if op == "probe_favorites":
+
+            def run_probe():
+                try:
+                    codes = raw_cmd.get("countries") or []
+                    if not isinstance(codes, list):
+                        codes = []
+                    rtts = probe_favorite_countries(codes, budget=float(raw_cmd.get("budget", 2.2)))
+                    self._event("rtt_update", rtts=rtts)
+                    self._reply(req_id, True, rtts=rtts)
+                except Exception as exc:
+                    self._reply(req_id, False, error=clean_command_error(exc))
+
+            threading.Thread(target=run_probe, daemon=True).start()
+            return True
+
+        if op == "connect":
+
+            def run_connect():
+                try:
+                    country = str(raw_cmd.get("country") or "PT")
+                    city = raw_cmd.get("city") or None
+                    server = raw_cmd.get("server") or None
+                    nospy = bool(raw_cmd.get("nospy", False))
+                    rotate = bool(raw_cmd.get("rotate", False))
+                    split_lan = bool(raw_cmd.get("splitLan", False))
+                    split_tailscale = bool(raw_cmd.get("splitTailscale", False))
+                    split_docker = bool(raw_cmd.get("splitDocker", False))
+                    custom_cidrs = raw_cmd.get("customCidrs") or None
+                    dns_preset = str(raw_cmd.get("dnsPreset") or "cyberghost")
+                    custom_dns = raw_cmd.get("customDns") or None
+                    persist = bool(raw_cmd.get("persist", False))
+
+                    with self._state_lock:
+                        exclude = [self._active_server] if (rotate and self._active_server) else None
+                        self._expect_disconnect = True
+
+                    with lifecycle_lock():
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            res = connect(
+                                country_code=country,
+                                server_type="traffic",
+                                city=city,
+                                server=None if rotate else server,
+                                nospy_only=nospy,
+                                exclude_servers=exclude,
+                                split_lan=split_lan,
+                                split_tailscale=split_tailscale,
+                                split_docker=split_docker,
+                                custom_cidrs=custom_cidrs,
+                                dns_preset=dns_preset,
+                                custom_dns=custom_dns,
+                                persist=persist,
+                            )
+
+                    with self._state_lock:
+                        self._connected = True
+                        self._expect_disconnect = False
+                        self._active_country = res.get("country", country)
+                        self._active_server = str(res.get("server", "")).removesuffix(".cg-dialup.net")
+                        self._connected_at = time.monotonic()
+
+                    self._telemetry_wake.set()
+                    self._reply(req_id, True, action="connect", **res)
+                    self._reconcile_status(trigger="connect")
+                    self._refresh_ip_and_audit(True, self._active_country)
+                except Exception as exc:
+                    with self._state_lock:
+                        self._expect_disconnect = False
+                    self._reply(
+                        req_id,
+                        False,
+                        action="connect",
+                        error=clean_command_error(exc),
+                        code=getattr(exc, "code", ""),
+                    )
+
+            threading.Thread(target=run_connect, daemon=True).start()
+            return True
+
+        if op == "disconnect":
+
+            def run_disconnect():
+                try:
+                    with self._state_lock:
+                        self._expect_disconnect = True
+                    with lifecycle_lock():
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            res = disconnect()
+                    with self._state_lock:
+                        self._connected = False
+                        self._active_server = ""
+                        self._connected_at = 0.0
+                    self._telemetry_wake.set()
+                    self._reply(req_id, True, action="disconnect", **res)
+                    self._reconcile_status(trigger="disconnect")
+                except Exception as exc:
+                    with self._state_lock:
+                        self._expect_disconnect = False
+                    self._reply(
+                        req_id,
+                        False,
+                        action="disconnect",
+                        error=clean_command_error(exc),
+                        code=getattr(exc, "code", ""),
+                    )
+
+            threading.Thread(target=run_disconnect, daemon=True).start()
+            return True
+
+        if op == "register":
+            username = str(raw_cmd.get("username") or "")
+            password = str(raw_cmd.get("password") or "")
+            raw_cmd["password"] = ""
+
+            def run_register():
+                nonlocal username, password
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        res = register(username=username, password=password)
+                    clear_memory_caches()
+                    self._reply(req_id, True, action="register", **res, onboarding=check_dict())
+                except Exception as exc:
+                    self._reply(req_id, False, action="register", error=clean_command_error(exc))
+                finally:
+                    username = ""
+                    password = ""
+
+            threading.Thread(target=run_register, daemon=True).start()
+            return True
+
+        if op == "logout":
+
+            def run_logout():
+                try:
+                    with self._state_lock:
+                        self._expect_disconnect = True
+                    with lifecycle_lock():
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            res = logout()
+                    clear_memory_caches()
+                    with self._state_lock:
+                        self._connected = False
+                        self._active_server = ""
+                        self._connected_at = 0.0
+                    self._telemetry_wake.set()
+                    self._reply(req_id, True, action="logout", **res, onboarding=check_dict())
+                    self._reconcile_status(trigger="logout")
+                except Exception as exc:
+                    with self._state_lock:
+                        self._expect_disconnect = False
+                    self._reply(req_id, False, action="logout", error=clean_command_error(exc))
+
+            threading.Thread(target=run_logout, daemon=True).start()
+            return True
+
+        self._reply(req_id, False, error=f"Unknown daemon operation: {op}")
+        return True
+
+    def shutdown(self) -> None:
+        self._stop_event.set()
+        self._telemetry_wake.set()
+        self._nm_debounce_event.set()
+        self._terminate_gdbus()
+        default_pool().close_all()
+
+    def run(self) -> int:
+        _set_pdeathsig()
+
+        def handle_signal(signum, frame):
+            self.shutdown()
+
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, handle_signal)
+            signal.signal(signal.SIGINT, handle_signal)
+
+        self._start_gdbus_monitor()
+        self._start_telemetry_loop()
+
+        # Emit initial ready + onboarding + status snapshot asynchronously
+        self._event("ready", pid=os.getpid())
+        threading.Thread(target=self._initial_sync, daemon=True).start()
+
+        try:
+            for line in self._stdin:
+                if self._stop_event.is_set():
+                    break
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    cmd = json.loads(text)
+                except ValueError:
+                    self._reply(None, False, error="Invalid JSON request")
+                    continue
+                if not isinstance(cmd, dict):
+                    self._reply(None, False, error="Request must be a JSON object")
+                    continue
+                if not self.handle_command(cmd):
+                    break
+        finally:
+            self.shutdown()
+        return 0
+
+    def _initial_sync(self) -> None:
+        try:
+            self._event("onboarding", onboarding=check_dict())
+            self._reconcile_status(trigger="startup")
+        except Exception as exc:
+            self._event("error", error=clean_command_error(exc))
+
+
+def main() -> int:
+    daemon = CyberGhostDaemon()
+    return daemon.run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

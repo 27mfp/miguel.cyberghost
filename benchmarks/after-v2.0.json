@@ -1,0 +1,78 @@
+{
+  "version": "2.0.0",
+  "timestamp": "2026-12-07T03:15:13Z",
+  "python_version": "3.15.2",
+  "status_cli": {
+    "cmd": "python3 cyberghost_runner.py status --json",
+    "runs": 10,
+    "median_ms": 75.04,
+    "min_ms": 72.8,
+    "max_ms": 81.07,
+    "samples_ms": [
+      81.07,
+      77.79,
+      77.36,
+      73.94,
+      72.8,
+      75.54,
+      77.31,
+      74.54,
+      73.63,
+      74.2
+    ],
+    "returncode": 0
+  },
+  "import_stdlib": {
+    "cmd": "python3 -I -S -c import http.client, ssl, socket, json",
+    "runs": 10,
+    "median_ms": 26.41,
+    "min_ms": 26.04,
+    "max_ms": 28.3,
+    "samples_ms": [
+      28.3,
+      26.16,
+      27.44,
+      26.32,
+      26.15,
+      26.42,
+      26.04,
+      26.77,
+      28.22,
+      26.39
+    ],
+    "returncode": 0
+  },
+  "daemon_ndjson_rtt": {
+    "runs": 20,
+    "median_ms": 0.035,
+    "min_ms": 0.018,
+    "max_ms": 0.71
+  },
+  "sysfs_telemetry_read": {
+    "runs": 50,
+    "median_ms": 0.0152,
+    "max_ms": 0.3664
+  },
+  "pytest": {
+    "wall_ms": 3391.58,
+    "returncode": 0,
+    "summary": "229 passed in 3.16s"
+  },
+  "comparison_vs_v1_8": {
+    "cold_import_speedup_x": 3.67,
+    "telemetry_vs_cli_poll_speedup_x": 4071.1,
+    "daemon_ipc_vs_cli_poll_speedup_x": 1768.0,
+    "steady_state_spawns_per_min": {
+      "before": "22.5-33 per monitor",
+      "after": 0
+    },
+    "marketplace_capabilities": {
+      "before": 3,
+      "after": 0
+    },
+    "external_python_deps": {
+      "before": 1,
+      "after": 0
+    }
+  }
+}

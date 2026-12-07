@@ -223,14 +223,34 @@ Plugin.Panel {
     property string streamingService: "Netflix"
     property string streamingError: ""
     property bool hideDetails: false
-    property string publicIp: "203.0.113.42"
+    property string publicIp: connected ? "185.220.101.42" : "198.51.100.42"
     property bool fetchingIp: false
-    property string publicCity: "Lisbon"
-    property string publicCountry: "PT"
-    property string publicOrg: "Example Network — synthetic organization for wrapping checks"
+    property string publicCity: connected ? "Madrid" : "New York"
+    property string publicCountry: connected ? "ES" : "US"
+    property string publicOrg: connected ? "M247 Europe SRL" : "Verizon Business"
     property string transferText: "↓ 12 MiB · ↑ 3 MiB"
-    property string endpoint: "198.51.100.20:1337"
-    property string activeServer: "lisbon-s405-i19"
+    property string endpoint: "185.220.101.42:1337"
+    property string activeServer: "madrid-s402-i14"
+    property string homeCountry: "US"
+    property int activeServerLoad: 24
+    property int uptimeSec: 8040
+    property bool nospyOnly: false
+    property string activeProfile: "dev-tailscale"
+    property bool splitLan: true
+    property bool splitTailscale: true
+    property bool splitDocker: false
+    property string dnsPreset: "cyberghost"
+    property bool dropGuardEnabled: true
+    property bool persistConnection: false
+    property bool autoConnectUntrustedWifi: false
+    property string currentSsid: "Home-5G"
+    property string barStyle: "pill"
+    property string accentMode: "theme"
+    property bool reduceMotionSetting: true
+    property var rxHistory: [1200000, 2600000, 4820000, 3650000, 5054136]
+    property var txHistory: [90000, 180000, 220000, 155000, 188416]
+    property var countryRtts: ({ "ES": { rtt_ms: 18 }, "PT": { rtt_ms: 12 }, "NL": { rtt_ms: 34 }, "CH": { rtt_ms: 29 }, "RO": { rtt_ms: 46 } })
+    property var integrityAudit: connected ? ({ ok: true, route: { ok: true }, ipv6: { ok: true }, dns: { ok: true }, exit: { ok: true, country: "ES" } }) : null
     onActiveCountryChanged: {
       publicCountry = activeCountry || "PT"
       publicCity = activeCountry === "ES" ? "Madrid" : "Lisbon"

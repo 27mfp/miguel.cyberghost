@@ -1,9 +1,10 @@
-"""Server inventory, per-user cache and login-session metadata."""
+"""Server inventory, in-memory cache with batched flush, and session metadata."""
 
 import base64
 import binascii
 import configparser
 import fcntl
+import hashlib
 import json
 import os
 import random
@@ -11,9 +12,12 @@ import re
 import stat
 import sys
 import tempfile
+import threading
 import time
+from typing import Any
 
 from .constants import (
+    ACCOUNT_LOCATION_TTL_SECONDS,
     CITY_MAP,
     LIVE_INVENTORY_BUDGET_SECONDS,
     MAX_INVENTORY_RESPONSE_BYTES,
@@ -30,6 +34,20 @@ from .credentials import load_account
 from .system import clean_command_error, invoking_user, response_json, user_file_lock
 from .transport import api_request
 from .validation import validate_country_code, validate_server_selector
+
+_CACHE_LOCK = threading.Lock()
+# In-memory cache: (path, mtime_ns, size) -> parsed dict
+_SERVER_CACHE_MEMORY: tuple[str, int, int, dict[str, Any]] | None = None
+# In-memory /my/account location cache: (jwt_fp, monotonic_expiry, (uid, lat, lon))
+_ACCOUNT_LOCATION_CACHE: tuple[str, float, tuple[str, float, float]] | None = None
+
+
+def clear_memory_caches():
+    """Reset in-memory caches (used on logout or in tests)."""
+    global _SERVER_CACHE_MEMORY, _ACCOUNT_LOCATION_CACHE
+    with _CACHE_LOCK:
+        _SERVER_CACHE_MEMORY = None
+        _ACCOUNT_LOCATION_CACHE = None
 
 
 def group_server_names(names):
@@ -62,27 +80,51 @@ def expand_server_names(grouped, limit=20000):
 
 
 def _read_server_list(path):
+    global _SERVER_CACHE_MEMORY
     try:
         info = os.stat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SERVER_LIST_BYTES:
             return {}
+        with _CACHE_LOCK:
+            if (
+                _SERVER_CACHE_MEMORY is not None
+                and _SERVER_CACHE_MEMORY[0] == path
+                and _SERVER_CACHE_MEMORY[1] == info.st_mtime_ns
+                and _SERVER_CACHE_MEMORY[2] == info.st_size
+            ):
+                return _SERVER_CACHE_MEMORY[3]
         with open(path, encoding="utf-8") as stream:
             data = json.load(stream)
     except (OSError, UnicodeError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    with _CACHE_LOCK:
+        try:
+            st = os.stat(path)
+            _SERVER_CACHE_MEMORY = (path, st.st_mtime_ns, st.st_size, data)
+        except OSError:
+            pass
+    return data
 
 
 def server_cache_path():
     return os.path.join(invoking_user().pw_dir, SERVER_CACHE_RELATIVE_PATH)
 
 
+def extract_city_slug(server_name):
+    """Extract city slug from a validated server selector like ``madrid-s402-i01``."""
+    base = re.sub(r"-s\d+-i\d+$", "", str(server_name).lower())
+    if base.startswith("nospy") and len(base) > 5:
+        return base[5:]
+    return base
+
+
 def known_servers(country_code):
     """Real server names for a country from the user's cache.
 
     None means the country has not been fetched yet; an empty list means
-    CyberGhost listed no WireGuard servers there. Entries never expire:
-    names drift slowly and every connect probes them before use.
+    CyberGhost listed no WireGuard servers there.
     """
     cc = validate_country_code(country_code)
     countries = _read_server_list(server_cache_path()).get("countries")
@@ -94,29 +136,66 @@ def known_servers(country_code):
     return expand_server_names(cached["servers"])
 
 
-def remember_servers(country_code, names):
-    """Best-effort: keep the latest live list so later fallbacks stay current."""
-    path = server_cache_path()
+def known_country_inventory(country_code):
+    """Rich country inventory from cache: cities, NoSpy flag, and last observed load %."""
+    cc = validate_country_code(country_code)
+    countries = _read_server_list(server_cache_path()).get("countries")
+    if not isinstance(countries, dict):
+        return None
+    cached = countries.get(cc)
+    if not isinstance(cached, dict) or not isinstance(cached.get("servers"), dict):
+        return None
+    names = expand_server_names(cached["servers"])
+    raw_meta = cached.get("meta")
+    meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+    cities: dict[str, list[dict[str, Any]]] = {}
+    items: list[dict[str, Any]] = []
+    nospy_count = 0
+    for name in names:
+        raw_info = meta.get(name)
+        info: dict[str, Any] = raw_info if isinstance(raw_info, dict) else {}
+        city_slug = str(info.get("city") or extract_city_slug(name))
+        load = info.get("load")
+        nospy = bool(info.get("nospy", is_nospy(name)))
+        full = bool(info.get("full", False))
+        if nospy:
+            nospy_count += 1
+        entry = {
+            "server": name,
+            "city": city_slug,
+            "load": round(float(load), 1) if isinstance(load, (int, float)) and not isinstance(load, bool) else None,
+            "nospy": nospy,
+            "full": full,
+        }
+        items.append(entry)
+        cities.setdefault(city_slug, []).append(entry)
+    return {
+        "country": cc,
+        "updated": cached.get("updated", 0),
+        "servers": items,
+        "cities": sorted(cities.keys()),
+        "nospy_count": nospy_count,
+    }
+
+
+def _write_server_cache_atomic(path, countries):
+    global _SERVER_CACHE_MEMORY
     temp_name = None
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
     try:
-        directory = os.path.dirname(path)
-        os.makedirs(directory, mode=0o700, exist_ok=True)
-        with user_file_lock(path + ".lock"):
-            data = _read_server_list(path)
-            countries = data.get("countries") if isinstance(data.get("countries"), dict) else {}
-            countries[validate_country_code(country_code)] = {
-                "updated": int(time.time()),
-                "servers": group_server_names(names),
-            }
-            with tempfile.NamedTemporaryFile(
-                "w", dir=directory, delete=False, prefix=".servers_", encoding="utf-8"
-            ) as tf:
-                temp_name = tf.name
-                json.dump({"countries": countries}, tf, separators=(",", ":"))
-            os.replace(temp_name, path)
-            temp_name = None
-    except (OSError, ValueError, RuntimeError):
-        pass
+        with tempfile.NamedTemporaryFile("w", dir=directory, delete=False, prefix=".servers_", encoding="utf-8") as tf:
+            temp_name = tf.name
+            payload = {"countries": countries}
+            json.dump(payload, tf, separators=(",", ":"))
+        os.replace(temp_name, path)
+        temp_name = None
+        try:
+            st = os.stat(path)
+            with _CACHE_LOCK:
+                _SERVER_CACHE_MEMORY = (path, st.st_mtime_ns, st.st_size, payload)
+        except OSError:
+            pass
     finally:
         if temp_name:
             try:
@@ -125,15 +204,75 @@ def remember_servers(country_code, names):
                 pass
 
 
+def _build_country_cache_entry(names, detailed=None):
+    entry: dict[str, Any] = {
+        "updated": int(time.time()),
+        "servers": group_server_names(names),
+    }
+    if detailed:
+        # Keep compact metadata for top 64 lowest-load servers so servers.json stays tiny.
+        meta: dict[str, dict[str, Any]] = {}
+        for item in detailed[:64]:
+            name = item.get("name") or item.get("server")
+            if not name:
+                continue
+            meta[name] = {
+                "city": item.get("city") or extract_city_slug(name),
+                "load": round(float(item.get("load", 100.0)), 1),
+                "nospy": bool(item.get("nospy", is_nospy(name))),
+                "full": bool(item.get("full", False)),
+            }
+        if meta:
+            entry["meta"] = meta
+    return entry
+
+
+def remember_servers(country_code, names, detailed=None):
+    """Best-effort: keep the latest live list and metadata so later fallbacks stay current."""
+    path = server_cache_path()
+    try:
+        directory = os.path.dirname(path)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        with user_file_lock(path + ".lock"):
+            data = _read_server_list(path)
+            countries = dict(data.get("countries")) if isinstance(data.get("countries"), dict) else {}
+            countries[validate_country_code(country_code)] = _build_country_cache_entry(names, detailed=detailed)
+            _write_server_cache_atomic(path, countries)
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+
+def remember_servers_batch(updates):
+    """Flush multiple country updates in a single atomic rewrite of servers.json."""
+    if not updates:
+        return
+    path = server_cache_path()
+    try:
+        directory = os.path.dirname(path)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        with user_file_lock(path + ".lock"):
+            data = _read_server_list(path)
+            countries = dict(data.get("countries")) if isinstance(data.get("countries"), dict) else {}
+            for cc, (names, detailed) in updates.items():
+                countries[validate_country_code(cc)] = _build_country_cache_entry(names, detailed=detailed)
+            _write_server_cache_atomic(path, countries)
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+
 def is_nospy(name):
-    # NoSpy servers are a separately sold add-on; use them only as a last choice.
+    # NoSpy servers are a separately sold add-on; use them only when explicitly requested or as last choice.
     return name.startswith("nospy")
 
 
-def probe_sample(names, size=PROBE_SAMPLE_SIZE):
+def probe_sample(names, size=PROBE_SAMPLE_SIZE, nospy_only=False):
     """Spread a probe across cities and racks, randomly within each."""
-    regular = [name for name in names if not is_nospy(name)]
-    names = regular or names
+    if nospy_only:
+        filtered = [name for name in names if is_nospy(name)]
+        names = filtered or names
+    else:
+        regular = [name for name in names if not is_nospy(name)]
+        names = regular or names
     by_prefix: dict[str, list[str]] = {}
     for name in names:
         by_prefix.setdefault(name.rpartition("-i")[0], []).append(name)
@@ -165,16 +304,18 @@ def jwt_expiry(jwt):
 
 
 def _session_fingerprint(jwt):
-    import hashlib
-
     return hashlib.sha256(jwt.encode("utf-8")).hexdigest()[:32]
 
 
 def reject_session(jwt):
     """Remember that CyberGhost refused this token (401), even without an exp."""
+    global _ACCOUNT_LOCATION_CACHE
+    with _CACHE_LOCK:
+        _ACCOUNT_LOCATION_CACHE = None
     path = _sync_state_path()
     try:
         state = _read_server_list(path)
+        state = dict(state)
         state["rejected_session"] = _session_fingerprint(jwt)
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -212,19 +353,27 @@ def _number(value):
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    # Signed (coordinates: Lisbon is at -9.13) with up to a float repr's digits.
     if isinstance(value, str) and re.fullmatch(r"-?\d{1,9}(?:\.\d{1,20})?", value.strip()):
         return float(value)
     return None
 
 
-def account_location(jwt):
-    """User id plus CyberGhost's IP-based location, which its server filter requires."""
-    return account_location_status(jwt)[1]
+def account_location(jwt, use_cache=True):
+    """User id plus CyberGhost's IP-based location, cached for 15 minutes."""
+    return account_location_status(jwt, use_cache=use_cache)[1]
 
 
-def account_location_status(jwt):
-    """(HTTP status, location or None), so callers can react to 401/429."""
+def account_location_status(jwt, use_cache=False):
+    """(HTTP status, location or None), with optional 15-minute in-memory TTL cache."""
+    global _ACCOUNT_LOCATION_CACHE
+    fp = f"{invoking_user().pw_dir}:{_session_fingerprint(jwt)}" if jwt else ""
+    now = time.monotonic()
+    if use_cache and fp:
+        with _CACHE_LOCK:
+            cached = _ACCOUNT_LOCATION_CACHE
+            if cached is not None and cached[0] == fp and now < cached[1]:
+                return 200, cached[2]
+
     res = api_request(
         "GET", "/my/account?fields=(id,location)&language=en", jwt=jwt, budget=LIVE_INVENTORY_BUDGET_SECONDS
     )
@@ -238,26 +387,30 @@ def account_location_status(jwt):
     user_id = str(data.get("id", ""))
     if latitude is None or longitude is None or not user_id.isdigit():
         return res.status_code, None
-    return res.status_code, (user_id, latitude, longitude)
+    where = (user_id, latitude, longitude)
+    if fp:
+        with _CACHE_LOCK:
+            _ACCOUNT_LOCATION_CACHE = (fp, now + ACCOUNT_LOCATION_TTL_SECONDS, where)
+    return res.status_code, where
 
 
-def parse_live_inventory(data, max_items=8192):
-    """Collect instance names and load from CyberGhost's server-filter response.
-
-    The layout is not documented, so walk the JSON (bounded) and accept only
-    values that pass the same strict selector validation as the addKey path.
-    """
-    found: dict[str, float] = {}
-    stack = [(data, 0)]
+def parse_live_inventory_detailed(data, max_items=8192):
+    """Collect validated server dicts with load %, full flag, NoSpy flag, and city."""
+    found: dict[str, dict[str, Any]] = {}
+    stack = [(data, 0, "")]
     visited = 0
     while stack and visited < 4 * max_items:
-        node, depth = stack.pop()
+        node, depth, parent_city = stack.pop()
         visited += 1
         if depth > 6:
             continue
         if isinstance(node, list):
-            stack.extend((item, depth + 1) for item in node[:max_items])
+            stack.extend((item, depth + 1, parent_city) for item in node[:max_items])
         elif isinstance(node, dict):
+            city_hint = parent_city
+            raw_city = node.get("city") or node.get("cityName")
+            if isinstance(raw_city, str) and raw_city.strip():
+                city_hint = raw_city.strip()[:48]
             name = None
             for key in ("instance", "real", "name", "displayName", "hostname"):
                 value = node.get(key)
@@ -265,32 +418,42 @@ def parse_live_inventory(data, max_items=8192):
                     candidate = value.strip().lower()
                     if candidate.endswith(".cg-dialup.net"):
                         candidate = candidate[: -len(".cg-dialup.net")]
-                    # Some display names drop the rack's "s" ("Nairobi-401-i01")
-                    # while DNS keeps it (nairobi-s401-i01.cg-dialup.net).
                     candidate = re.sub(r"^([a-z0-9]+(?:-[a-z0-9]+)*?)-(\d+)-i(\d+)$", r"\1-s\2-i\3", candidate)
                     try:
                         name = validate_server_selector(candidate)
                         break
                     except ValueError:
                         continue
-            # CyberGhost sends counts as strings ("17") and marks capacity with
-            # full="1"; a full server would only reject the key exchange.
-            if name and str(node.get("full", "0")).strip() != "1":
+            if name:
+                is_full = str(node.get("full", "0")).strip() == "1"
                 users, capacity = _number(node.get("totalusers")), _number(node.get("Max_Users"))
                 load = 100.0
                 if users is not None and users >= 0 and capacity and capacity > 0:
                     load = max(0.0, min(100.0, 100.0 * users / capacity))
-                found[name] = min(load, found.get(name, 100.0))
-            stack.extend((value, depth + 1) for value in node.values() if isinstance(value, (list, dict)))
-    return sorted(found, key=lambda host: (is_nospy(host), found[host], host))
+                nospy = is_nospy(name)
+                city_value = city_hint or extract_city_slug(name)
+                prev = found.get(name)
+                if prev is None or (prev["full"] and not is_full) or (prev["full"] == is_full and load < prev["load"]):
+                    found[name] = {
+                        "name": name,
+                        "server": name,
+                        "city": city_value,
+                        "load": round(load, 1),
+                        "full": is_full,
+                        "nospy": nospy,
+                    }
+            stack.extend((value, depth + 1, city_hint) for value in node.values() if isinstance(value, (list, dict)))
+    return sorted(found.values(), key=lambda item: (item["full"], item["nospy"], item["load"], item["name"]))
 
 
-def fetch_country_servers(country_code, jwt, where):
-    """One filters/74 request. Returns (HTTP status, names or None).
+def parse_live_inventory(data, max_items=8192):
+    """Collect non-full instance names sorted by (NoSpy, load %, name)."""
+    detailed = parse_live_inventory_detailed(data, max_items=max_items)
+    return [item["name"] for item in detailed if not item["full"]]
 
-    names is [] only when CyberGhost returned an empty list, which means the
-    country has no WireGuard servers; any other unusable body is None.
-    """
+
+def fetch_country_servers_detailed(country_code, jwt, where):
+    """One filters/74 request. Returns (HTTP status, detailed list or None)."""
     cc = validate_country_code(country_code)
     user_id, latitude, longitude = where
     path = (
@@ -308,36 +471,49 @@ def fetch_country_servers(country_code, jwt, where):
         return res.status_code, None
     if not isinstance(data, list):
         return res.status_code, None
-    names = parse_live_inventory(data)
-    if data and not names:
-        return res.status_code, None  # rows we could not read: not "no servers"
-    return res.status_code, names
+    detailed = parse_live_inventory_detailed(data)
+    non_full = [item for item in detailed if not item["full"]]
+    if data and not non_full:
+        return res.status_code, None
+    return res.status_code, non_full
 
 
-def live_server_inventory(country_code, session):
+def fetch_country_servers(country_code, jwt, where):
+    """One filters/74 request. Returns (HTTP status, names or None)."""
+    status_code, detailed = fetch_country_servers_detailed(country_code, jwt, where)
+    if detailed is None:
+        return status_code, None
+    return status_code, [item["name"] for item in detailed]
+
+
+def live_server_inventory(country_code, session, detailed=False):
     """CyberGhost's own server list for a country, lowest load first, or None."""
     jwt = (session or {}).get("jwt", "")
     if not session_usable(jwt):
         return None
     cc = validate_country_code(country_code)
     try:
-        # The filter rejects requests without the user's coordinates. They are
-        # fetched per request: IP-based, so they move with the network.
-        where = account_location(jwt)
+        where = account_location(jwt, use_cache=True)
         if where is None:
             sys.stderr.write("Live server list unavailable (no account location); probing servers instead.\n")
             return None
-        status_code, names = fetch_country_servers(cc, jwt, where)
+        if detailed:
+            status_code, items = fetch_country_servers_detailed(cc, jwt, where)
+            names = [item["name"] for item in items] if items is not None else None
+        else:
+            status_code, names = fetch_country_servers(cc, jwt, where)
+            items = None
     except (OSError, RuntimeError, ValueError) as exc:
         sys.stderr.write(f"Live server list unavailable: {clean_command_error(exc)}\n")
         return None
     if status_code == 401:
         reject_session(jwt)
     if names is None:
-        # 401: session expired; 429: rate limited. The fallback still connects.
         sys.stderr.write(f"Live server list unavailable (HTTP {status_code}); probing servers instead.\n")
         return None
-    remember_servers(cc, names)
+    remember_servers(cc, names, detailed=items)
+    if detailed:
+        return items or None
     return names or None
 
 
@@ -354,7 +530,7 @@ def _block_sync(seconds, now):
     """Remember a backoff so repeated panel opens cannot restart a limited sync."""
     path = _sync_state_path()
     try:
-        state = _read_server_list(path)
+        state = dict(_read_server_list(path))
         state["blocked_until"] = int(now + seconds)
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -376,13 +552,7 @@ def _session_still_current(jwt):
 
 
 def sync_servers(country_codes=None, pace=SYNC_PACE_SECONDS, refresh=SYNC_REFRESH_SECONDS, now=None):
-    """Fill the user's cache from their own account, one country at a time.
-
-    Paced to stay under CyberGhost's rate limit. A 429 or 401 stops the run and
-    records a backoff, so reopening the panel cannot keep the account limited.
-    Countries refreshed recently are skipped; a failed country is retried on a
-    later run. The run also stops as soon as the login it started with is gone.
-    """
+    """Fill the user's cache from their own account with batched disk flushes."""
 
     def result(synced=0, failed=0, remaining=None, stopped=""):
         return {"synced": synced, "failed": failed, "remaining": remaining, "stopped": stopped}
@@ -401,6 +571,7 @@ def sync_servers(country_codes=None, pace=SYNC_PACE_SECONDS, refresh=SYNC_REFRES
     os.makedirs(os.path.dirname(lock_path), mode=0o700, exist_ok=True)
     lock = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0), 0o600)
     synced = failed = 0
+    pending_batch: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
     try:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -417,7 +588,7 @@ def sync_servers(country_codes=None, pace=SYNC_PACE_SECONDS, refresh=SYNC_REFRES
         if not todo:
             return result(remaining=0)
         try:
-            location_status, where = account_location_status(jwt)
+            location_status, where = account_location_status(jwt, use_cache=False)
         except (OSError, RuntimeError, ValueError) as exc:
             return result(remaining=len(todo), stopped=clean_command_error(exc))
         if location_status in (401, 429):
@@ -427,28 +598,34 @@ def sync_servers(country_codes=None, pace=SYNC_PACE_SECONDS, refresh=SYNC_REFRES
             return result(remaining=len(todo), stopped="no location")
         for index, code in enumerate(todo):
             if not _session_still_current(jwt):
+                remember_servers_batch(pending_batch)
                 return result(synced, failed, len(todo) - index, "logged out")
             try:
-                status_code, names = fetch_country_servers(code, jwt, where)
+                status_code, detailed = fetch_country_servers_detailed(code, jwt, where)
             except (OSError, RuntimeError, ValueError):
-                # A timeout or reset on one country must not end the run.
-                status_code, names = None, None
+                status_code, detailed = None, None
             if status_code in (401, 429):
+                remember_servers_batch(pending_batch)
                 if status_code == 401:
                     reject_session(jwt)
                 _block_sync(SYNC_BACKOFF_SECONDS[status_code], time.time())
                 return result(synced, failed, len(todo) - index, f"HTTP {status_code}")
-            if names is None:
-                failed += 1  # unreadable or failed: retried on a later run
+            if detailed is None:
+                failed += 1
             else:
-                remember_servers(code, names)
+                names = [item["name"] for item in detailed]
+                pending_batch[code] = (names, detailed)
                 synced += 1
-            # Progress counts attempts, so it always reaches the total.
+                if len(pending_batch) >= 10:
+                    remember_servers_batch(pending_batch)
+                    pending_batch.clear()
             print(json.dumps({"progress": index + 1, "total": len(todo), "country": code}), flush=True)
             if index + 1 < len(todo):
                 time.sleep(pace)
+        remember_servers_batch(pending_batch)
         return result(synced, failed, 0)
     except (OSError, RuntimeError, ValueError) as exc:
+        remember_servers_batch(pending_batch)
         return result(synced, failed, None, clean_command_error(exc))
     finally:
         os.close(lock)

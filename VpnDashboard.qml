@@ -1,468 +1,738 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import Quickshell
+import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Countries.js" as Countries
+import "ServiceUtils.js" as Logic
 import "Translations.js" as Translations
+import "assets/WorldMapPaths.js" as WorldMap
 
-// Presentation-only dashboard. The service, polling and IPC live in the bar
-// widget; this tree is created when the popout opens for the first time.
-Column {
+// CyberGhost VPN v2.0 — "The Theme-Adaptive Tunnel Instrument"
+// 420px x ~510px zero-scroll main view:
+//   Header (36px) · Hero World Map (142px) · 4-Pill Leak Strip (24px) ·
+//   1Hz Throughput Sparkline (58px, collapses when disconnected) ·
+//   3-Row Telemetry (64px) · Destination Picker + ≤5 Quick Chips (68px) ·
+//   Pinned Keyboard Footer (24px)
+Item {
   id: root
+
   required property var service
   property color foreground: Commons.Color.foreground
   property string fontFamily: Style.font.family
-  property bool reduceMotion: Style.reduceMotion
-  readonly property string uiLanguage: typeof Commons.I18n !== "undefined" ? Commons.I18n.language : "en"
-  readonly property color accent: "#F4D45B"
-  readonly property color subdued: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.70)
-  readonly property bool transitional: service.connecting || service.disconnecting || service.resolvingAutomaticServer
-  readonly property bool canToggle: service.setupDone && !service.busy && !service.statusUnknown && !service.statusProbeError
-  readonly property bool switchTarget: service.connected && service.switchAvailable
-  readonly property bool popupOpen: countryPicker.popupOpen
-  readonly property var setupFocusTarget: setupCard.focusTarget
-  property string openSection: ""
+  property bool reduceMotion: false
+
   signal toggleRequested()
 
-  function t(key, values) {
-    return Translations.t("redesign." + key, root.uiLanguage, values)
+  property string activeSection: "" // "" = main instrument, "settings" = Routing & Settings sub-view
+  property bool ipCopied: false
+  readonly property bool popupOpen: countryPicker.popupOpen
+  readonly property var setupFocusTarget: setupCard.focusTarget
+  readonly property color accent: service && service.resolvedAccent ? service.resolvedAccent : Commons.Color.accent
+  readonly property color dim: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.62)
+  readonly property color hair: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.11)
+  readonly property string uiLanguage: typeof Commons.I18n !== "undefined" ? Commons.I18n.language : "en"
+
+  implicitHeight: mainColumn.implicitHeight + Style.space(20)
+  height: implicitHeight
+
+  function goTo(section) {
+    activeSection = String(section || "")
   }
-  function closePopups() { countryPicker.close() }
-  function clearPassword() {
-    setupCard.clearPassword()
-    const account = accountLoader.item as AccountSection
-    if (account) account.clearPassword()
-  }
-  function copyIp() { footer.copyIp() }
   function goBack() {
-    if (openSection !== "") { goTo(""); return true }
+    if (activeSection !== "") {
+      activeSection = ""
+      return true
+    }
     return false
   }
-  function goTo(section) {
-    if (section === "account" && !service.readyCreds) return
-    if (openSection === "account" && section !== "account") clearPassword()
-    openSection = section
-    countryPicker.close()
+  function closePopups() {
+    if (countryPicker.popupOpen) countryPicker.close()
   }
-  function toggleSection(section) { goTo(openSection === section ? "" : section) }
-
-  spacing: Style.space(11)
-  width: parent ? parent.width : Style.space(360)
-
-  // The top bar has only two secondary destinations. Expose them directly:
-  // no extra menu or second level of navigation for Account / Settings.
-  Item {
-    width: parent.width
-    height: Style.space(30)
-
-    PanelActionButton {
-      id: backButton
-      objectName: "vpnBack"
-      anchors.left: parent.left
-      anchors.verticalCenter: parent.verticalCenter
-      visible: root.openSection !== ""
-      iconText: ""
-      focusable: true
-      foreground: root.foreground
-      fontFamily: root.fontFamily
-      tooltipText: root.t("menu.back")
-      Accessible.role: Accessible.Button
-      Accessible.name: tooltipText
-      onClicked: root.goBack()
-    }
-
-    Text {
-      anchors.left: backButton.visible ? backButton.right : parent.left
-      anchors.leftMargin: backButton.visible ? Style.space(8) : 0
-      anchors.right: headerActions.visible ? headerActions.left : parent.right
-      anchors.rightMargin: Style.space(8)
-      anchors.verticalCenter: parent.verticalCenter
-      text: root.openSection === "" ? root.t("header.label").toUpperCase() : root.t("menu." + root.openSection)
-      textFormat: Text.PlainText
-      color: root.foreground
-      font.family: root.fontFamily
-      font.pixelSize: root.openSection === "" ? Style.font.bodySmall : Style.font.subtitle
-      font.weight: Font.DemiBold
-      font.letterSpacing: root.openSection === "" ? 0.9 : 0
-      elide: Text.ElideRight
-    }
-
-    Row {
-      id: headerActions
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      visible: root.service.setupDone
-      spacing: Style.space(4)
-
-      PanelActionButton {
-        objectName: "vpnAccountShortcut"
-        iconText: ""
-        focusable: true
-        enabled: root.service.readyCreds
-        bordered: root.openSection === "account"
-        hasCursor: root.openSection === "account" || activeFocus
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-        tooltipText: root.t("menu.account")
-        Accessible.role: Accessible.Button
-        Accessible.name: tooltipText
-        Accessible.description: root.openSection === "account" ? root.t("menu.back") : ""
-        onClicked: root.toggleSection("account")
-      }
-
-      PanelActionButton {
-        objectName: "vpnSettingsShortcut"
-        iconText: ""
-        focusable: true
-        bordered: root.openSection === "settings"
-        hasCursor: root.openSection === "settings" || activeFocus
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-        tooltipText: root.t("menu.settings")
-        Accessible.role: Accessible.Button
-        Accessible.name: tooltipText
-        Accessible.description: root.openSection === "settings" ? root.t("menu.back") : ""
-        onClicked: root.toggleSection("settings")
-      }
-    }
+  function openCountrySearch() {
+    if (activeSection !== "") activeSection = ""
+    countryPicker.open()
+  }
+  function clearPassword() {
+    setupCard.clearPassword()
+    const view = settingsLoader.item as SettingsRoutingView
+    if (view) view.clearPassword()
+  }
+  function copyIp() {
+    if (!service || !service.publicIp || service.hideDetails) return
+    copyProc.ipToCopy = service.publicIp
+    copyProc.running = true
+    ipCopied = true
+    copiedTimer.restart()
   }
 
-  ConnectionStage {
-    id: stage
-    objectName: "vpnConnectionStage"
-    visible: root.openSection === ""
-    compact: true
-    width: parent.width
-    service: root.service
-    foreground: root.foreground
-    fontFamily: root.fontFamily
-    language: root.uiLanguage
-    disableAnimation: root.reduceMotion
+  function formatUptime(sec) {
+    var s = Math.max(0, Math.floor(Number(sec) || 0))
+    var h = Math.floor(s / 3600)
+    var m = Math.floor((s % 3600) / 60)
+    if (h > 0) return h + "h " + (m < 10 ? "0" : "") + m + "m"
+    if (m > 0) return m + "m " + ((s % 60) < 10 ? "0" : "") + (s % 60) + "s"
+    return s + "s"
   }
 
-  // Reserve the strong alert surface for actionable problems only. The hero
-  // already explains loading/success; a second notification repeats it.
-  StatusNotice {
-    width: parent.width
-    visible: root.openSection === "" && message !== ""
-    service: root.service
-    foreground: root.foreground
-    fontFamily: root.fontFamily
-    showInformational: false
+  readonly property string profileBadge: {
+    if (!service) return "Standard"
+    if (service.activeProfile === "dev-tailscale") return "Dev / TS"
+    if (service.activeProfile === "cafe-strict") return "Cafe Strict"
+    if (service.activeProfile === "fast-local") return "Fast Local"
+    return (service.splitLan || service.splitTailscale || service.splitDocker) ? "Split" : "Full"
   }
 
-  SetupCard {
-    id: setupCard
-    width: parent.width
-    visible: root.openSection === "" && root.service.setupCardState !== "ready"
-    service: root.service
-    foreground: root.foreground
-    fontFamily: root.fontFamily
+  readonly property string headerPillText: {
+    if (!service) return "WG"
+    if (service.connecting) return "WG · Connecting…"
+    if (service.disconnecting) return "WG · Stopping…"
+    if (service.connected) return "WG · " + formatUptime(service.uptimeSec)
+    return "WG · Standby"
+  }
+
+  readonly property var quickChips: {
+    var favs = (service && Array.isArray(service.favoriteCountries) && service.favoriteCountries.length > 0)
+      ? service.favoriteCountries
+      : ["ES", "PT", "NL", "CH", "RO"]
+    return favs.slice(0, 5)
+  }
+
+  Process {
+    id: copyProc
+    property string ipToCopy: ""
+    command: ["/usr/bin/wl-copy", "--", ipToCopy]
+    running: false
+  }
+  Timer {
+    id: copiedTimer
+    interval: 1600
+    onTriggered: root.ipCopied = false
   }
 
   Column {
-    width: parent.width
-    visible: root.service.setupDone && root.openSection === ""
-    spacing: Style.space(9)
+    id: mainColumn
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.top: parent.top
+    anchors.margins: Style.space(10)
+    spacing: Style.space(8)
 
-    Row {
-      width: parent.width
-      spacing: Style.space(4)
-
-      Text {
-        objectName: "dashboardLocationLabel"
-        text: root.t(root.service.connected ? "location.next" : "location.label").toUpperCase()
-        textFormat: Text.PlainText
-        color: root.subdued
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        font.bold: true
-        font.letterSpacing: 0.8
-      }
-    }
-
+    // ---- 1. Header Bar (36px) ----------------------------------------------
     Item {
+      id: headerBar
       width: parent.width
-      height: Math.max(countryPicker.implicitHeight, selectedStar.implicitHeight)
+      height: Style.space(34)
 
-      SearchableDropdown {
-        id: countryPicker
-        objectName: "dashboardCountryPicker"
-        width: parent.width - selectedStar.width - Style.space(6)
-        showLabel: false
-        popupMinHeight: 0
-        Accessible.name: Translations.t("destination.accessible", root.uiLanguage)
-        placeholderText: Translations.t("destination.search", root.uiLanguage)
-        options: Countries.dropdownOptions()
-        value: root.service.country
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-        enabled: !root.service.busy
-        onChanged: function(value) {
-          root.service.setCountry(value)
-          // The host writes its own value when choosing an option. Restore
-          // the binding so shortcuts/external preference changes stay in sync.
-          countryPicker.value = Qt.binding(function() { return root.service.country })
+      Row {
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(8)
+
+        GhostIcon {
+          anchors.verticalCenter: parent.verticalCenter
+          iconSize: Style.space(20)
+          color: root.service.connected ? root.accent : root.foreground
+          active: root.service.connected
+          connecting: root.service.connecting || root.service.disconnecting
+          reducedMotion: root.reduceMotion
+          warning: root.service.statusUnknown || root.service.legacyTunnel || !root.service.setupDone
+        }
+
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          text: "CyberGhost VPN"
+          textFormat: Text.PlainText
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.subtitle
+          font.weight: Font.DemiBold
+        }
+
+        Rectangle {
+          anchors.verticalCenter: parent.verticalCenter
+          height: Style.space(18)
+          width: pillLabel.implicitWidth + Style.space(10)
+          radius: height * 0.5
+          color: root.service.connected
+            ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14)
+            : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.07)
+          border.width: 1
+          border.color: root.service.connected
+            ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.35)
+            : root.hair
+
+          Text {
+            id: pillLabel
+            anchors.centerIn: parent
+            text: root.headerPillText
+            textFormat: Text.PlainText
+            color: root.service.connected ? root.accent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Math.max(9, Style.font.caption - 1)
+            font.weight: Font.DemiBold
+            font.features: ({ "tnum": 1 })
+          }
         }
       }
 
-      PanelActionButton {
-        id: selectedStar
-        objectName: "quickFavoriteSelected"
+      Row {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        size: Math.max(Style.space(30), countryPicker.implicitHeight)
-        iconText: quickDestinations.selectedFavorite ? "★" : "☆"
-        enabled: !root.service.busy && quickDestinations.selectedCode !== ""
-          && (quickDestinations.selectedFavorite || quickDestinations.favoriteCodes.length < 8)
-        tooltipText: root.t(quickDestinations.selectedFavorite ? "favorites.remove" : "favorites.add", root.service.countryName)
-        Accessible.role: Accessible.Button
-        Accessible.name: tooltipText
-        focusable: true
-        bordered: quickDestinations.selectedFavorite
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-        onClicked: quickDestinations.toggle(quickDestinations.selectedCode)
+        spacing: Style.space(4)
+
+        // Quick-Hop IP rotation button (visible when connected)
+        HeaderIconBtn {
+          objectName: "vpnHopButton"
+          visible: root.service.setupDone && root.service.connected && root.activeSection === ""
+          glyph: ""
+          active: false
+          enabled: !root.service.busy
+          tooltip: "Hop IP & rotate WireGuard key (n)"
+          foreground: root.foreground
+          accent: root.accent
+          fontFamily: root.fontFamily
+          onClicked: root.service.hopIp()
+        }
+
+        // Privacy Eye toggle
+        HeaderIconBtn {
+          objectName: "summaryCompactPrivacy"
+          visible: root.service.setupDone
+          glyph: root.service.hideDetails ? "" : ""
+          active: root.service.hideDetails
+          tooltip: root.service.hideDetails ? "Show details (h)" : "Mask details (h)"
+          foreground: root.foreground
+          accent: root.accent
+          fontFamily: root.fontFamily
+          onClicked: root.service.setHideDetails(!root.service.hideDetails)
+        }
+
+        // Settings & Routing gear
+        HeaderIconBtn {
+          objectName: "vpnSettingsShortcut"
+          visible: root.service.setupDone
+          glyph: ""
+          active: root.activeSection === "settings"
+          tooltip: "Routing, Profiles & Settings"
+          foreground: root.foreground
+          accent: root.accent
+          fontFamily: root.fontFamily
+          onClicked: root.activeSection = root.activeSection === "settings" ? "" : "settings"
+        }
+
+        // Theme-adaptive Master Toggle Switch (high contrast in both dark & light themes!)
+        Rectangle {
+          id: masterToggle
+          objectName: "vpnPrimaryAction"
+          visible: root.service.setupDone
+          anchors.verticalCenter: parent.verticalCenter
+          readonly property bool checked: root.service.connected || root.service.connecting
+          width: Style.space(38)
+          height: Style.space(22)
+          radius: height * 0.5
+          color: checked
+            ? root.accent
+            : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
+          border.width: 1
+          border.color: checked
+            ? root.accent
+            : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.34)
+
+          Behavior on color {
+            enabled: !root.reduceMotion
+            ColorAnimation { duration: Style.duration(140) }
+          }
+
+          Rectangle {
+            width: Style.space(16)
+            height: Style.space(16)
+            radius: width * 0.5
+            anchors.verticalCenter: parent.verticalCenter
+            x: masterToggle.checked ? (parent.width - width - Style.space(3)) : Style.space(3)
+            color: masterToggle.checked ? Commons.Color.popups.background : root.foreground
+
+            Behavior on x {
+              enabled: !root.reduceMotion
+              NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+            }
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            enabled: !root.service.busy
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.toggleRequested()
+          }
+        }
       }
     }
 
-    // One primary action for the next meaningful step. When a different
-    // country is selected during an active session, switching outranks
-    // disconnecting; disconnect remains an explicit, quieter action.
-    Button {
-      id: primaryAction
-      objectName: "vpnPrimaryAction"
+    // ---- Onboarding Card (when setup incomplete) ---------------------------
+    SetupCard {
+      id: setupCard
       width: parent.width
-      height: Style.space(44)
-      visible: !root.service.statusUnknown && !root.service.statusProbeError
-      focusable: true
-      bordered: root.service.connected && !root.switchTarget
-      enabled: root.canToggle
-      background: root.transitional || (root.service.connected && !root.switchTarget)
-        ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.06) : root.accent
-      // The host replaces the fill on hover/focus/press. Use its matching
-      // theme foreground rather than leaving the yellow-fill's dark label.
-      foreground: root.transitional || (root.service.connected && !root.switchTarget)
-        || activeFocus || hot ? root.foreground : "#141414"
+      service: root.service
+      foreground: root.foreground
       accent: root.accent
       fontFamily: root.fontFamily
-      fontSize: Style.font.bodySmall
-      text: root.service.disconnecting ? root.t("action.disconnecting")
-        : root.service.connecting || root.service.resolvingAutomaticServer ? root.t("action.connecting")
-        : root.switchTarget ? root.t("action.switchTo", root.service.countryName)
-        : root.service.connected ? root.t("action.disconnect") : root.t("action.connectTo", root.service.countryName)
-      iconText: root.transitional ? "" : root.switchTarget ? "" : root.service.connected ? "" : ""
-      iconSpinning: root.transitional && !root.reduceMotion
-      Accessible.name: text
-      tooltipText: root.transitional ? text
-        : root.switchTarget ? root.t("action.switchTo", root.service.countryName)
-        : root.service.connected ? Translations.t("panel.disconnectVPN", root.uiLanguage) : root.t("action.connectTo", root.service.countryName)
-      onClicked: {
-        if (!root.canToggle) return
-        if (root.switchTarget) root.service.connectTo(root.service.country)
-        else root.toggleRequested()
-      }
     }
 
-    Button {
-      objectName: "vpnDisconnectSecondary"
-      width: parent.width
-      visible: root.switchTarget
-      focusable: true
-      enabled: root.canToggle
-      fontFamily: root.fontFamily
-      fontSize: Style.font.bodySmall
-      foreground: root.foreground
-      text: root.t("action.disconnect")
-      iconText: ""
-      Accessible.name: text
-      onClicked: if (root.canToggle) root.service.disconnect()
-    }
-
-    QuickDestinations {
-      id: quickDestinations
-      objectName: "vpnQuickDestinations"
+    // ---- Status / Error Notice (only when needed) --------------------------
+    StatusNotice {
+      visible: root.service.setupDone && (root.service.lastError !== "" || root.service.statusUnknown || root.service.legacyTunnel)
       width: parent.width
       service: root.service
       foreground: root.foreground
       fontFamily: root.fontFamily
-      language: root.uiLanguage
     }
 
+    // ---- Settings & Routing Sub-View (`⚙`) ---------------------------------
+    Loader {
+      id: settingsLoader
+      width: parent.width
+      active: root.service.setupDone && root.activeSection === "settings"
+      visible: active
+      sourceComponent: Component {
+        SettingsRoutingView {
+          width: settingsLoader.width
+          service: root.service
+          foreground: root.foreground
+          accent: root.accent
+          fontFamily: root.fontFamily
+          onBackRequested: root.activeSection = ""
+        }
+      }
+    }
+
+    // ---- Main Instrument Screen (zero scroll on 420x510!) ------------------
+    Column {
+      id: mainInstrument
+      visible: root.service.setupDone && root.activeSection === ""
+      width: parent.width
+      spacing: Style.space(8)
+
+      // 2. Hero Interactive World Map (142px)
+      WorldMapHero {
+        id: worldMap
+        width: parent.width
+        service: root.service
+        foreground: root.foreground
+        accent: root.accent
+        fontFamily: root.fontFamily
+        reduceMotion: root.reduceMotion
+        onCountryClicked: function(code) {
+          root.service.connectTo(code)
+        }
+      }
+
+      // 3. 4-Pill Leak Integrity Strip (24px)
+      LeakVerifierBar {
+        id: leakBar
+        width: parent.width
+        audit: root.service.integrityAudit
+        connected: root.service.connected
+        activeCountry: root.service.activeCountry
+        foreground: root.foreground
+        accent: root.accent
+        fontFamily: root.fontFamily
+        onRecheckRequested: root.service.runIntegrityAudit(true)
+      }
+
+      // 4. 1Hz Dual-Channel Throughput Sparkline (58px, collapses when disconnected)
+      ThroughputSparkline {
+        id: sparkline
+        width: parent.width
+        active: root.service.connected
+        rxHistory: root.service.rxHistory
+        txHistory: root.service.txHistory
+        rxRate: root.service.rxRate
+        txRate: root.service.txRate
+        rxBytes: root.service.rxBytes
+        txBytes: root.service.txBytes
+        foreground: root.foreground
+        accent: root.accent
+        fontFamily: root.fontFamily
+      }
+
+      // 5. 3-Row Observed Telemetry Card (64px, always visible on Screen 1!)
+      Rectangle {
+        width: parent.width
+        height: telemetryCol.implicitHeight + Style.space(12)
+        radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(8)) : 0
+        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.035)
+        border.width: 1
+        border.color: root.hair
+
+        Column {
+          id: telemetryCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.margins: Style.space(8)
+          spacing: Style.space(4)
+
+          // Row 1: Exit IP (click to copy) + Profile badge
+          Item {
+            width: parent.width
+            height: Style.space(17)
+
+            Row {
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(6)
+
+              Text {
+                width: Style.space(58)
+                text: root.service.connected ? "Exit IP" : "Public IP"
+                textFormat: Text.PlainText
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+              Text {
+                id: ipValueText
+                objectName: "summaryCompactIp"
+                text: root.service.hideDetails
+                  ? "Hidden"
+                  : (root.service.publicIp || (root.service.fetchingIp ? "Checking…" : "Unavailable"))
+                textFormat: Text.PlainText
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.weight: Font.DemiBold
+                font.features: ({ "tnum": 1 })
+              }
+              Text {
+                objectName: "summaryCompactCopy"
+                visible: !root.service.hideDetails && root.service.publicIp !== ""
+                text: root.ipCopied ? "✓" : ""
+                textFormat: Text.PlainText
+                color: root.ipCopied ? root.accent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+
+            MouseArea {
+              anchors.left: parent.left
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              width: Style.space(220)
+              cursorShape: (!root.service.hideDetails && root.service.publicIp !== "") ? Qt.PointingHandCursor : Qt.ArrowCursor
+              onClicked: root.copyIp()
+            }
+
+            Text {
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              text: "Profile: " + root.profileBadge
+              textFormat: Text.PlainText
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+          }
+
+          // Row 2: Server + NoSpy tag + Load/RTT
+          Item {
+            width: parent.width
+            height: Style.space(17)
+
+            Row {
+              anchors.left: parent.left
+              anchors.right: loadRightText.left
+              anchors.rightMargin: Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(6)
+
+              Text {
+                width: Style.space(58)
+                text: root.service.connected ? "Server" : "Target"
+                textFormat: Text.PlainText
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+              Text {
+                text: root.service.hideDetails
+                  ? "Hidden"
+                  : (root.service.connected && root.service.activeServer
+                    ? root.service.activeServer
+                    : (WorldMap.nodeFor(root.service.country).city + " (Auto)"))
+                textFormat: Text.PlainText
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.weight: Font.Medium
+                font.features: ({ "tnum": 1 })
+                elide: Text.ElideRight
+              }
+              Rectangle {
+                visible: root.service.nospyOnly || (root.service.activeServer && root.service.activeServer.indexOf("nospy") === 0)
+                height: Style.space(14)
+                width: nospyLbl.implicitWidth + Style.space(8)
+                radius: 3
+                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.16)
+                anchors.verticalCenter: parent.verticalCenter
+                Text {
+                  id: nospyLbl
+                  anchors.centerIn: parent
+                  text: "NoSpy"
+                  textFormat: Text.PlainText
+                  color: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(8, Style.font.caption - 2)
+                  font.weight: Font.DemiBold
+                }
+              }
+            }
+
+            Text {
+              id: loadRightText
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              readonly property string targetCode: root.service.connected && root.service.activeCountry
+                ? root.service.activeCountry : root.service.country
+              readonly property int rttVal: root.service.countryRtts && root.service.countryRtts[targetCode]
+                ? root.service.countryRtts[targetCode].rtt_ms : 0
+              text: {
+                if (root.service.activeServerLoad >= 0) {
+                  return "Load " + root.service.activeServerLoad + "%" + (rttVal > 0 ? " · " + rttVal + "ms" : "")
+                }
+                if (root.service.serverList === "probe") {
+                  return rttVal > 0 ? (rttVal + "ms · Cached") : "Relink for live load"
+                }
+                return rttVal > 0 ? (rttVal + "ms") : "Auto-select"
+              }
+              textFormat: Text.PlainText
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.features: ({ "tnum": 1 })
+            }
+          }
+
+          // Row 3: Provider (1-line elide)
+          Item {
+            width: parent.width
+            height: Style.space(17)
+
+            Row {
+              anchors.fill: parent
+              spacing: Style.space(6)
+
+              Text {
+                width: Style.space(58)
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Provider"
+                textFormat: Text.PlainText
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+              Text {
+                width: parent.width - Style.space(64)
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.service.hideDetails
+                  ? "Hidden"
+                  : (root.service.publicOrg || (root.service.connected ? "CyberGhost WireGuard" : "Direct ISP"))
+                textFormat: Text.PlainText
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+              }
+            }
+          }
+        }
+      }
+
+      // 6. Destination Picker + Pin Star + Single-Row Quick Chips (≤5)
+      Column {
+        width: parent.width
+        spacing: Style.space(6)
+
+        Item {
+          width: parent.width
+          height: countryPicker.implicitHeight
+
+          SearchableDropdown {
+            id: countryPicker
+            objectName: "dashboardCountryPicker"
+            anchors.left: parent.left
+            anchors.right: pinButton.left
+            anchors.rightMargin: Style.space(6)
+            anchors.verticalCenter: parent.verticalCenter
+            rowHeight: Style.space(32)
+            showLabel: false
+            enabled: !root.service.busy
+            value: root.service.country
+            options: Countries.dropdownOptions()
+            placeholderText: "Search country or city…"
+            foreground: root.foreground
+            accent: root.accent
+            popupBorder: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.26)
+            fontFamily: root.fontFamily
+            onChanged: function(code) {
+              root.service.setCountry(code)
+              if (root.service.connected) root.service.connectTo(code)
+            }
+          }
+
+          // Crisp hairline border so the picker trigger stays legible on light themes
+          Rectangle {
+            anchors.fill: countryPicker
+            radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : 0
+            color: "transparent"
+            border.width: 1
+            border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.20)
+            z: 2
+          }
+
+          HeaderIconBtn {
+            id: pinButton
+            objectName: "dashboardFavoriteToggle"
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: countryPicker.implicitHeight
+            height: countryPicker.implicitHeight
+            readonly property bool pinned: root.service.favoriteCountries.indexOf(root.service.country) >= 0
+            glyph: pinned ? "★" : "☆"
+            active: pinned
+            tooltip: pinned ? "Unpin country" : "Pin country to quick bar"
+            foreground: root.foreground
+            accent: root.accent
+            fontFamily: root.fontFamily
+            onClicked: root.service.toggleFavorite(root.service.country)
+          }
+        }
+
+        // Single-row Quick Pills (≤5, vector FlagBadge + code + RTT ms, right-click to unpin)
+        Row {
+          width: parent.width
+          spacing: Style.space(5)
+
+          Repeater {
+            model: root.quickChips
+            delegate: Rectangle {
+              id: quickChip
+              required property string modelData
+              readonly property bool isSelected: quickChip.modelData === (root.service.connected && root.service.activeCountry ? root.service.activeCountry : root.service.country)
+              readonly property int rttMs: root.service.countryRtts && root.service.countryRtts[quickChip.modelData]
+                ? root.service.countryRtts[quickChip.modelData].rtt_ms : 0
+              width: (root.width - Style.space(20) - Style.space(5) * (root.quickChips.length - 1)) / Math.max(1, root.quickChips.length)
+              height: Style.space(26)
+              radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : 0
+              color: quickChip.isSelected
+                ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.16)
+                : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.045)
+              border.width: 1
+              border.color: quickChip.isSelected
+                ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.48)
+                : root.hair
+
+              Row {
+                anchors.centerIn: parent
+                spacing: Style.space(4)
+
+                FlagBadge {
+                  countryCode: quickChip.modelData
+                  flagHeight: 10
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                  text: quickChip.modelData + (quickChip.rttMs > 0 ? " " + quickChip.rttMs + "ms" : "")
+                  textFormat: Text.PlainText
+                  color: quickChip.isSelected ? root.foreground : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.weight: quickChip.isSelected ? Font.DemiBold : Font.Normal
+                  font.features: ({ "tnum": 1 })
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                cursorShape: Qt.PointingHandCursor
+                onClicked: function(mouse) {
+                  if (mouse.button === Qt.RightButton) {
+                    root.service.toggleFavorite(quickChip.modelData)
+                  } else {
+                    root.service.connectTo(quickChip.modelData)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 7. Pinned Keyboard Footer (24px)
+      Rectangle {
+        width: parent.width
+        height: Style.space(22)
+        color: "transparent"
+
+        Rectangle {
+          anchors.top: parent.top
+          anchors.left: parent.left
+          anchors.right: parent.right
+          height: 1
+          color: root.hair
+        }
+
+        Text {
+          anchors.horizontalCenter: parent.horizontalCenter
+          anchors.bottom: parent.bottom
+          text: "t toggle · / country · n hop · c ip · h mask · r check · esc"
+          textFormat: Text.PlainText
+          color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.60)
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(9, Style.font.caption - 1)
+        }
+      }
+    }
   }
 
-  Item {
-    width: parent.width
-    height: Style.space(1)
-    visible: root.service.setupDone && root.openSection === ""
-    Rectangle {
+  component HeaderIconBtn: Rectangle {
+    id: hbtn
+    property string glyph: ""
+    property bool active: false
+    property string tooltip: ""
+    property color foreground: Commons.Color.foreground
+    property color accent: Commons.Color.accent
+    property string fontFamily: Style.font.family
+    signal clicked()
+
+    width: Style.space(28)
+    height: Style.space(28)
+    radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : 0
+    color: active
+      ? Qt.rgba(accent.r, accent.g, accent.b, 0.16)
+      : (hmouse.containsMouse ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.10) : "transparent")
+    border.width: active ? 1 : 0
+    border.color: Qt.rgba(accent.r, accent.g, accent.b, 0.35)
+
+    Text {
+      anchors.centerIn: parent
+      text: hbtn.glyph
+      textFormat: Text.PlainText
+      color: hbtn.active ? hbtn.accent : hbtn.foreground
+      font.family: hbtn.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+
+    MouseArea {
+      id: hmouse
       anchors.fill: parent
-      color: root.foreground
-      opacity: 0.12
-    }
-  }
-
-  ConnectionSummary {
-    id: footer
-    width: parent.width
-    visible: root.service.setupDone && root.openSection === ""
-    compact: true
-    showSelectedDestination: false
-    service: root.service
-    foreground: root.foreground
-    fontFamily: root.fontFamily
-  }
-
-  Button {
-    objectName: "vpnOpenDetails"
-    width: parent.width
-    visible: root.service.setupDone && root.openSection === ""
-    focusable: true
-    foreground: root.foreground
-    fontFamily: root.fontFamily
-    fontSize: Style.font.bodySmall
-    text: root.t("menu.details")
-    iconText: ""
-    tooltipText: root.t("menu.detailsHint")
-    Accessible.name: tooltipText
-    onClicked: root.goTo("details")
-  }
-
-  Text {
-    visible: root.openSection === "details"
-    width: parent.width
-    text: root.service.statusObservedAt > 0 ? root.t("details.lastCheck", Qt.formatDateTime(new Date(root.service.statusObservedAt), "HH:mm:ss")) : root.t("details.notChecked")
-    textFormat: Text.PlainText
-    color: root.subdued
-    font.family: root.fontFamily
-    font.pixelSize: Style.font.caption
-    wrapMode: Text.WordWrap
-  }
-
-  // Load standalone components by URL: Qt 6.4 rejects sourceComponent for a
-  // Component declared in this `ComponentBehavior: Bound` file. Required
-  // properties are supplied at creation and reactive ones rebound on load.
-  Loader {
-    id: detailsLoader
-    width: parent.width
-    active: root.service.setupDone && root.openSection === "details"
-    visible: active
-    onLoaded: {
-      const view = item as ConnectionDetails
-      if (!view)
-        return
-      view.foreground = Qt.binding(function() { return root.foreground })
-      view.fontFamily = Qt.binding(function() { return root.fontFamily })
-      view.width = Qt.binding(function() { return detailsLoader.width })
-    }
-    function sync() {
-      if (!active) {
-        source = ""
-        return
-      }
-      setSource(Qt.resolvedUrl("ConnectionDetails.qml"), {
-        "service": root.service,
-        "showHeading": false,
-        "technicalOnly": false
-      })
-    }
-    onActiveChanged: sync()
-    Component.onCompleted: sync()
-  }
-
-  Loader {
-    id: accountLoader
-    width: parent.width
-    active: root.service.setupDone && root.service.readyCreds && root.openSection === "account"
-    visible: active
-    onLoaded: {
-      const view = item as AccountSection
-      if (!view)
-        return
-      view.foreground = Qt.binding(function() { return root.foreground })
-      view.fontFamily = Qt.binding(function() { return root.fontFamily })
-      view.width = Qt.binding(function() { return accountLoader.width })
-    }
-    function sync() {
-      if (!active) {
-        source = ""
-        return
-      }
-      setSource(Qt.resolvedUrl("AccountSection.qml"), {
-        "service": root.service,
-        "showHeading": false
-      })
-    }
-    onActiveChanged: sync()
-    Component.onCompleted: sync()
-  }
-
-  Column {
-    visible: root.service.setupDone && root.openSection === "settings"
-    width: parent.width
-    spacing: Style.space(9)
-
-    Button {
-      objectName: "vpnPrivacySetting"
-      width: parent.width
-      focusable: true
-      bordered: true
-      selected: root.service.hideDetails
-      text: root.t("settings.hideDetails")
-      iconText: root.service.hideDetails ? "☑" : "☐"
-      foreground: root.foreground
-      fontFamily: root.fontFamily
-      fontSize: Style.font.bodySmall
-      Accessible.role: Accessible.CheckBox
-      Accessible.name: text
-      Accessible.checkable: true
-      Accessible.checked: root.service.hideDetails
-      onClicked: root.service.setHideDetails(!root.service.hideDetails)
-    }
-
-    Text {
-      width: parent.width
-      text: root.t("settings.privacyHint")
-      textFormat: Text.PlainText
-      color: root.subdued
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.caption
-      wrapMode: Text.WordWrap
-    }
-
-    Text {
-      width: parent.width
-      text: Translations.t("destination.killSwitch", root.uiLanguage)
-      textFormat: Text.PlainText
-      color: root.subdued
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.caption
-      wrapMode: Text.WordWrap
-    }
-
-    Text {
-      visible: root.service.legacyCleanupAvailable && root.service.legacyStatus !== ""
-      width: parent.width
-      text: root.service.legacyStatus
-      textFormat: Text.PlainText
-      color: root.foreground
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.caption
-      wrapMode: Text.WordWrap
-    }
-
-    Button {
-      visible: root.service.legacyCleanupAvailable
-      width: parent.width
-      focusable: true
-      enabled: !root.service.busy
-      bordered: true
-      text: Translations.t("destination.removeLegacy", root.uiLanguage)
-      tooltipText: Translations.t("destination.removeLegacyTooltip", root.uiLanguage)
-      foreground: root.foreground
-      fontFamily: root.fontFamily
-      onClicked: root.service.openLegacyCleanup()
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: hbtn.clicked()
     }
   }
 }

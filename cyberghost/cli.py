@@ -10,10 +10,10 @@ import sys
 
 from .constants import ACTIONS, CITY_MAP
 from .credentials import load_account
-from .networkmanager import connect, disconnect, logout, status
+from .networkmanager import connect, disconnect, logout, run_integrity_audit, status
+from .onboarding import check, register
 from .server_data import sync_servers
 from .server_selection import probe_servers
-from .setup import check, register
 from .system import OperationCancelled, _cancel_on_sigterm, clean_command_error, lifecycle_lock
 from .validation import validate_request
 from .vendor import get_servers_for_country, get_streaming_services
@@ -34,6 +34,7 @@ def main():
             "servers",
             "streaming-services",
             "probe",
+            "audit",
         ],
         help="Action to perform",
     )
@@ -54,8 +55,6 @@ def main():
         if args.action in ACTIONS:
 
             def run_action():
-                # A cancel (SIGTERM) becomes a normal failure: run_bounded kills
-                # the running nmcli group and nm_activate rolls the profile back.
                 signal.signal(signal.SIGTERM, _cancel_on_sigterm)
                 with lifecycle_lock():
                     return perform_action()
@@ -78,6 +77,8 @@ def main():
                 run_action()
         elif args.action == "status":
             status(args.json)
+        elif args.action == "audit":
+            print(json.dumps(run_integrity_audit(expected_country=args.country if args.country else "")))
         elif args.action == "check":
             check()
         elif args.action == "register":

@@ -198,63 +198,18 @@ def test_authentication_error_recommends_native_linking(status):
     assert "cyberghostvpn --setup" not in str(error.value)
 
 
-def test_reset_cleanup_precedes_plugin_removal():
-    # The destructive reset now lives in install.sh --fresh; fresh-install.sh
-    # is a deprecated wrapper. The ordering guarantee moved with the code.
-    source = (ROOT / "install.sh").read_text()
-    fresh = source[source.index("fresh_install() {") :]
-    assert fresh.index('remove-legacy-helper.sh" --yes --strict') < fresh.index("remove_plugin_registration")
-    assert "/usr/bin/sudo /usr/bin/rm -f" not in source
-    assert 'install.sh" --fresh' in (ROOT / "fresh-install.sh").read_text()
-
-
-@pytest.mark.parametrize("custom", ["helper", "rule"])
-def test_cleanup_strict_preflight_preserves_unknown_files(tmp_path, custom):
-    source = (ROOT / "scripts/remove-legacy-helper.sh").read_text()
-    body = source.split("<<'ROOT'\n", 1)[1].split("\nROOT", 1)[0]
-    # Execute only the root cleanup body against sandbox paths, never sudo.
-    # Map root ownership to the current test UID and force interface absence.
-    body = body.replace("== 0 ]]", f"== {os.getuid()} ]]")
-    body = body.replace("/usr/bin/ip link show cyberghost", "/usr/bin/false")
-    helper, rule, config, lock = [tmp_path / name for name in ("helper", "rule", "config", "lock")]
-    helper.write_text('PLUGIN_VERSION = "1.6.3"\n# cyberghost\n')
-    rule.write_text(f'lookup("program") === "{helper}"')
-    config.write_text("custom configuration")
-    lock.write_text("lock")
-    (helper if custom == "helper" else rule).write_text("customized file")
-    before = {path: path.read_bytes() for path in (helper, rule, config, lock)}
-    result = subprocess.run(  # noqa: S603
-        ["/usr/bin/bash", "-s", "--", str(helper), str(rule), str(config), str(lock), "1"],
-        input=body,
-        text=True,
-        capture_output=True,
-        timeout=5,
-    )
-    assert result.returncode != 0
-    assert {path: path.read_bytes() for path in before} == before
-
-
-def test_cleanup_preserves_ambiguous_config_and_advisory_lock(tmp_path):
-    source = (ROOT / "scripts/remove-legacy-helper.sh").read_text()
-    body = source.split("<<'ROOT'\n", 1)[1].split("\nROOT", 1)[0]
-    body = body.replace("== 0 ]]", f"== {os.getuid()} ]]")
-    body = body.replace("/usr/bin/ip link show cyberghost", "/usr/bin/false")
-    helper, rule, config, lock = [tmp_path / name for name in ("helper", "rule", "config", "lock")]
-    helper.write_text('PLUGIN_VERSION = "1.6.3"\n# cyberghost\n')
-    rule.write_text(f'lookup("program") === "{helper}"')
-    config.write_text("custom configuration")
-    lock.write_text("lock")
-    subprocess.run(  # noqa: S603
-        ["/usr/bin/bash", "-s", "--", str(helper), str(rule), str(config), str(lock), "1"],
-        input=body,
-        text=True,
-        capture_output=True,
-        check=True,
-        timeout=5,
-    )
-    assert not helper.exists() and not rule.exists()
-    assert config.read_text() == "custom configuration"
-    assert lock.read_text() == "lock"
+def test_zero_legacy_installers_present():
+    """v2.0 removes all custom installer and privileged cleanup shell scripts."""
+    for legacy in (
+        "install.sh",
+        "fresh-install.sh",
+        "INSTALLER.md",
+        "scripts/remove-legacy-helper.sh",
+        "scripts/install-openvpn-compat.sh",
+        "scripts/setup-vendor-cli.py",
+        "cyberghost/setup.py",
+    ):
+        assert not (ROOT / legacy).exists(), f"Legacy file should be removed: {legacy}"
 
 
 def test_cancel_after_activation_rolls_back_and_before_activation_preserves_session():
@@ -341,7 +296,8 @@ def test_state_lock_releases_after_cancellation(tmp_path):
         pass
 
 
-def test_upgrade_docs_explain_runtime_reload():
+def test_readme_documents_unprivileged_plugin_install():
     source = (ROOT / "README.md").read_text()
-    assert "omarchy restart shell" in source
-    assert "Updates need no extra step" not in source
+    assert "omarchy plugin add https://github.com/27mfp/miguel.cyberghost.git --enable" in source
+    assert "No sudo or pkexec is required." in source
+    assert "install.sh" not in source

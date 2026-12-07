@@ -20,8 +20,6 @@ import time
 from typing import Any, cast
 
 from .constants import (
-    LEGACY_POLKIT_MARKER_CONTENT,
-    LEGACY_POLKIT_MARKER_RELATIVE_PATH,
     LIFECYCLE_LOCK_RELATIVE_PATH,
     LIFECYCLE_LOCK_WAIT_SECONDS,
     MAX_HTTP_RESPONSE_BYTES,
@@ -57,8 +55,6 @@ def run_bounded(
     )
 
     selector = selectors.DefaultSelector()
-    # Popen types stdout/stderr/stdin as Optional even with PIPE/DEVNULL set;
-    # the casts document the invariant without weakening the rest of the file.
     stdin = cast("Any", process.stdin)
     streams = [(cast("Any", process.stdout), "stdout"), (cast("Any", process.stderr), "stderr")]
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
@@ -104,8 +100,6 @@ def run_bounded(
                     raise RuntimeError(f"Command output exceeded {max_output_bytes} bytes")
                 buffers[key.data].extend(chunk)
 
-        # A child may close both output streams and continue running. Keep the
-        # same deadline while waiting for its exit as while reading its output.
         exit_code = process.wait(timeout=max(0, deadline - time.monotonic()))
         return subprocess.CompletedProcess(
             argv,
@@ -139,7 +133,7 @@ def run_bounded(
 def read_response_bounded(response, max_bytes=MAX_HTTP_RESPONSE_BYTES, deadline=None):
     """Read a streamed HTTP body with byte and optional wall-clock limits."""
     content_length = response.headers.get("Content-Length")
-    if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+    if content_length and str(content_length).isdigit() and int(content_length) > max_bytes:
         response.close()
         raise RuntimeError(f"HTTP response exceeds {max_bytes} bytes")
 
@@ -180,11 +174,10 @@ def clean_command_error(text, fallback="Command failed"):
         clean = line.strip()
         if not clean:
             continue
-        # PyInstaller appends this generic footer after the useful exception.
         if re.match(r"\[\d+\] Failed to execute script .*due to unhandled exception!?$", clean):
             continue
         if re.search(r"The key [\"\'](?:password|username)[\"\'] does not exist in section [\"\']account[\"\']", clean):
-            return "CyberGhost CLI account setup is incomplete. Run cyberghostvpn --setup in a terminal, then refresh."
+            return "CyberGhost CLI account configuration is incomplete. Link your account in the plugin."
         if clean in {
             "Traceback (most recent call last):",
             "During handling of the above exception, another exception occurred:",
@@ -221,19 +214,6 @@ def secure_system_file(path, executable=False):
     return not executable or bool(file_stat.st_mode & 0o111)
 
 
-def user_polkit_marker_installed():
-    """Read the pre-1.7 installer marker when the system rule is not traversable."""
-    path = os.path.join(invoking_user().pw_dir, LEGACY_POLKIT_MARKER_RELATIVE_PATH)
-    try:
-        marker_stat = os.lstat(path)
-        if not stat.S_ISREG(marker_stat.st_mode) or marker_stat.st_uid != os.getuid():
-            return False
-        with open(path, encoding="ascii") as marker:
-            return marker.read(128).strip() == LEGACY_POLKIT_MARKER_CONTENT
-    except (OSError, UnicodeError):
-        return False
-
-
 def system_binary(name):
     path = shutil.which(name)
     if not path:
@@ -259,11 +239,7 @@ def _cancel_on_sigterm(signum, frame):
 
 @contextlib.contextmanager
 def lifecycle_lock(wait=LIFECYCLE_LOCK_WAIT_SECONDS):
-    """Serialize connect, disconnect and logout for this user.
-
-    A cancelled or timed-out action may still be rolling back; the next one
-    waits for it instead of racing it on the same NetworkManager profile.
-    """
+    """Serialize connect, disconnect and logout for this user."""
     path = os.path.join(invoking_user().pw_dir, LIFECYCLE_LOCK_RELATIVE_PATH)
     with user_file_lock(path, wait):
         yield

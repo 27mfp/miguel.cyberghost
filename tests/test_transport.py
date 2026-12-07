@@ -1,4 +1,4 @@
-"""Backend transport regression tests."""
+"""Backend 100% stdlib transport & pinned TLS regression tests."""
 
 import os
 import sys
@@ -21,22 +21,35 @@ def test_api_app_key_allows_safe_vendor_rotation_override():
             assert "application key" in str(exc)
 
 
-def test_api_request_uses_direct_verified_session():
-    response = mock.Mock()
-    response.headers = {}
-    response.iter_content.return_value = []
-    response._cyberghost_body = b"{}"
-    session = mock.Mock()
-    session.request.return_value = response
-    requests_stub = mock.Mock()
-    requests_stub.Session.return_value = session
-    with mock.patch.object(runner, "load_requests", return_value=requests_stub):
+def test_api_request_uses_stdlib_pool_with_headers_and_keepalive():
+    response = runner.HttpResponse(status_code=200, headers={}, _cyberghost_body=b"{}")
+    fake_pool = mock.Mock()
+    fake_pool.request.return_value = response
+    with mock.patch.object(runner, "default_pool", return_value=fake_pool):
         assert runner.api_request("POST", "/test", payload={"ok": True}) is response
 
-    assert session.trust_env is False
-    session.request.assert_called_once()
-    assert session.request.call_args.kwargs["verify"] is True
-    assert session.request.call_args.kwargs["allow_redirects"] is False
+    fake_pool.request.assert_called_once()
+    call_args = fake_pool.request.call_args
+    assert call_args.args[0] == "POST"
+    assert call_args.args[1].startswith("https://")
+    assert call_args.kwargs["json_payload"] == {"ok": True}
+    assert call_args.kwargs["reuse"] is True
+
+
+def test_zero_third_party_http_imports_in_runtime_code():
+    from pathlib import Path
+
+    root = Path(__file__).parents[1]
+    py_files = [
+        root / "cyberghost_runner.py",
+        root / "cyberghost_daemon.py",
+        *sorted((root / "cyberghost").glob("*.py")),
+    ]
+    for path in py_files:
+        text = path.read_text(encoding="utf-8")
+        assert "import requests" not in text, f"Found requests import in {path}"
+        assert "import urllib3" not in text, f"Found urllib3 import in {path}"
+        assert "from urllib3" not in text, f"Found urllib3 import in {path}"
 
 
 def test_run_bounded_rejects_excessive_output():
@@ -52,9 +65,6 @@ def test_run_bounded_rejects_excessive_output():
 
 
 def test_native_api_runtime_errors_are_returned_without_traceback():
-    requests_stub = mock.Mock()
-    requests_stub.exceptions.RequestException = Exception
-    # Never read the developer's real ~/.cyberghost or touch the network/NM.
     account = {
         "token": "TOK",
         "secret": "SEC",
@@ -70,20 +80,17 @@ def test_native_api_runtime_errors_are_returned_without_traceback():
         mock.patch.object(runner, "legacy_tunnel_active", return_value=False),
         mock.patch.object(runner, "system_binary", side_effect=lambda name: "/usr/bin/" + name),
         mock.patch.object(runner, "reachable_endpoints", return_value=["lisbon-s401-i01.cg-dialup.net"]),
+        mock.patch.object(runner, "generate_wireguard_keys", return_value=(SAMPLE_PRIV, SAMPLE_PUB)),
+        mock.patch.object(runner, "get_servers_for_country", return_value=[]),
+        mock.patch.object(runner, "api_get", side_effect=RuntimeError("TLS certificate hostname mismatch")),
     ):
-        with mock.patch.object(runner, "generate_wireguard_keys", return_value=(SAMPLE_PRIV, SAMPLE_PUB)):
-            with mock.patch.object(runner, "get_servers_for_country", return_value=[]):
-                with mock.patch.object(runner, "load_requests", return_value=requests_stub):
-                    with mock.patch.object(
-                        runner, "api_get", side_effect=RuntimeError("TLS certificate hostname mismatch")
-                    ):
-                        try:
-                            runner.connect("PT", "traffic")
-                            raise AssertionError("Expected the native API failure to be reported")
-                        except RuntimeError as exc:
-                            message = str(exc)
-                            assert "TLS certificate hostname mismatch" in message
-                            assert "Traceback" not in message
+        try:
+            runner.connect("PT", "traffic")
+            raise AssertionError("Expected the native API failure to be reported")
+        except RuntimeError as exc:
+            message = str(exc)
+            assert "TLS certificate hostname mismatch" in message
+            assert "Traceback" not in message
 
 
 def test_dialup_tls_target_maps_hostname_and_preserves_request():
@@ -130,72 +137,50 @@ def test_dialup_tls_target_bounds_dns_resolution():
     assert time.monotonic() - started < 0.5
 
 
-def test_mapped_https_get_uses_pinned_session_without_proxy():
-    try:
-        import requests
-    except ImportError:
-        # requests is installed in CI; the local setup wizard intentionally
-        # supports running before this optional runtime dependency is present.
-        return
+def test_mapped_https_get_pins_connect_host_and_sni_hostname():
+    response = runner.HttpResponse(status_code=200, headers={}, _cyberghost_body=b'{"status":"OK"}')
+    fake_pool = mock.Mock()
+    fake_pool.request.return_value = response
+    with mock.patch.object(
+        runner,
+        "dialup_tls_target",
+        return_value=("https://lisbon-rack405.nodes.gen4.ninja:1337/addKey", "198.51.100.10"),
+    ):
+        assert (
+            runner.mapped_https_get(
+                "https://lisbon-s405-i19.cg-dialup.net:1337/addKey",
+                params={"pubkey": "abc"},
+                auth=("tok", "sec"),
+                timeout=(1, 1),
+                pool=fake_pool,
+            )
+            is response
+        )
 
-    runner._reset_mapped_https_probe()
-    try:
-        response = object()
-        session = requests.Session()
-        with mock.patch.object(
-            runner,
-            "dialup_tls_target",
-            return_value=("https://lisbon-rack405.nodes.gen4.ninja:1337/addKey", "198.51.100.10"),
-        ):
-            with mock.patch.object(requests, "Session", return_value=session):
-                with mock.patch.object(session, "get", return_value=response) as get_mock:
-                    assert (
-                        runner.mapped_https_get(
-                            requests,
-                            "https://lisbon-s405-i19.cg-dialup.net:1337/addKey",
-                            timeout=(1, 1),
-                        )
-                        is response
-                    )
-
-        assert session.trust_env is False
-        get_mock.assert_called_once_with("https://lisbon-rack405.nodes.gen4.ninja:1337/addKey", timeout=(1, 1))
-        # The probe is cached as successful after the first pinned call.
-        assert runner._MAPPED_HTTPS_PROBE_OK is True
-        # The adapter classes are cached so a second call does not re-import
-        # the urllib3 internals (and so we do not pay the probe cost again).
-        cached_classes = runner._MAPPED_ADAPTER_CLASSES
-        assert cached_classes is not None
-    finally:
-        runner._reset_mapped_https_probe()
+    fake_pool.request.assert_called_once()
+    kwargs = fake_pool.request.call_args.kwargs
+    assert fake_pool.request.call_args.args == ("GET", "https://lisbon-rack405.nodes.gen4.ninja:1337/addKey")
+    assert kwargs["connect_host"] == "198.51.100.10"
+    assert kwargs["reuse"] is False
 
 
-def test_mapped_https_probe_fails_closed_when_urllib3_drift_breaks_adapter():
-    """When urllib3 moves the private symbols the adapter depends on, the probe must fail before any request is sent."""
-    runner._reset_mapped_https_probe()
-    try:
-        with mock.patch.object(
-            runner, "_build_mapped_adapter_classes", side_effect=AttributeError("simulated urllib3 drift")
-        ):
-            try:
-                runner._ensure_mapped_https_probe()
-            except RuntimeError as exc:
-                assert "pinned CyberGhost TLS adapter" in str(exc)
-                assert "Upgrade python-requests" in str(exc)
-            else:
-                raise AssertionError("Expected the probe to fail closed")
-
-        # The failure is cached, so a second call raises the same way
-        # without re-running the broken code path.
-        with mock.patch.object(
-            runner, "_build_mapped_adapter_classes", side_effect=AssertionError("probe should be cached")
-        ):
-            try:
-                runner._ensure_mapped_https_probe()
-            except RuntimeError as exc:
-                assert "pinned CyberGhost TLS adapter" in str(exc)
-    finally:
-        runner._reset_mapped_https_probe()
+def test_pinned_https_connection_wraps_with_canonical_server_hostname():
+    fake_raw_sock = mock.Mock()
+    fake_tls_sock = mock.Mock()
+    fake_ctx = mock.Mock()
+    fake_ctx.wrap_socket.return_value = fake_tls_sock
+    conn = runner.PinnedHTTPSConnection(
+        "lisbon-rack405.nodes.gen4.ninja",
+        port=1337,
+        connect_host="198.51.100.10",
+        timeout=2.0,
+        context=fake_ctx,
+    )
+    with mock.patch.object(runner.socket, "create_connection", return_value=fake_raw_sock) as dial:
+        conn.connect()
+    dial.assert_called_once_with(("198.51.100.10", 1337), 2.0, None)
+    fake_ctx.wrap_socket.assert_called_once_with(fake_raw_sock, server_hostname="lisbon-rack405.nodes.gen4.ninja")
+    assert conn.sock is fake_tls_sock
 
 
 def test_run_bounded_timeout_kills_child_and_does_not_block_on_stdin():

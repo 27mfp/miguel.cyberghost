@@ -1,0 +1,70 @@
+{
+  "version": "1.8.2",
+  "timestamp": "2026-12-07T02:51:32Z",
+  "python_version": "3.15.2",
+  "status_cli": {
+    "cmd": "python3 cyberghost_runner.py status --json",
+    "runs": 10,
+    "median_ms": 61.88,
+    "min_ms": 55.48,
+    "max_ms": 123.3,
+    "samples_ms": [
+      123.3,
+      59.39,
+      58.72,
+      55.48,
+      60.37,
+      69.49,
+      66.56,
+      63.39,
+      64.98,
+      58.51
+    ],
+    "returncode": 0
+  },
+  "import_requests": {
+    "cmd": "python3 -c import requests",
+    "runs": 10,
+    "median_ms": 96.97,
+    "min_ms": 92.33,
+    "max_ms": 133.78,
+    "samples_ms": [
+      133.78,
+      93.68,
+      95.55,
+      96.24,
+      96.17,
+      97.69,
+      100.01,
+      99.6,
+      99.2,
+      92.33
+    ],
+    "returncode": 0
+  },
+  "import_stdlib": {
+    "cmd": "python3 -I -S -c import http.client, ssl, socket, json",
+    "runs": 10,
+    "median_ms": 27.87,
+    "min_ms": 26.8,
+    "max_ms": 29.76,
+    "samples_ms": [
+      27.26,
+      26.92,
+      26.8,
+      27.14,
+      28.11,
+      28.34,
+      27.62,
+      29.31,
+      29.76,
+      29.38
+    ],
+    "returncode": 0
+  },
+  "pytest": {
+    "wall_ms": 3586.35,
+    "returncode": 0,
+    "summary": "254 passed in 3.28s"
+  }
+}

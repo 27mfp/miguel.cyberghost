@@ -1,43 +1,32 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Translations.js" as Translations
 
-// Required setup only. Optional preferences belong under Advanced.
-// Host TextField password mode with persistent labels for credential fields.
+// 2-Step Onboarding Card (100% stdlib — zero external package install step!):
+//   Step 1: NetworkManager active & permitted
+//   Step 2: Link CyberGhost account
 Column {
   id: root
   required property var service
   property color foreground: Commons.Color.foreground
+  property color accent: Commons.Color.accent
   property string fontFamily: Style.font.family
   property bool relinking: false
   readonly property string uiLanguage: typeof Commons.I18n !== "undefined" ? Commons.I18n.language : "en"
-  readonly property color dim: Qt.darker(foreground, 1.4)
-  readonly property color brandYellow: "#FFCE00"
+  readonly property color dim: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.62)
   readonly property bool needsNetwork: !service.readyNetwork
-  readonly property bool needsPackages: !needsNetwork && !service.readyRequests
-  readonly property bool needsAccount: !needsNetwork && !needsPackages && (!service.readyCreds || relinking)
-  readonly property int stepNumber: needsNetwork ? 1 : needsPackages ? 2 : 3
-  readonly property int completedSteps: (service.readyNetwork ? 1 : 0) + (service.readyNetwork && service.readyRequests ? 1 : 0)
-  readonly property string stepProgress: {
-    const value = Translations.t("setup.stepProgress", uiLanguage, stepNumber)
-    if (value !== "setup.stepProgress") return value
-    const pt = String(uiLanguage).toLowerCase().startsWith("pt")
-    return (pt ? "Passo " : "Step ") + stepNumber + (pt ? " de 3" : " of 3")
-  }
-  readonly property string completedSummary: {
-    const steps = []
-    if (service.readyNetwork) steps.push(Translations.t("setup.network", uiLanguage))
-    if (service.readyNetwork && service.readyRequests) steps.push(Translations.t("setup.requests", uiLanguage))
-    return steps.map(function(label) { return "✓ " + label }).join("   ·   ")
-  }
-  readonly property string upcomingLabel: needsNetwork ? Translations.t("setup.requests", uiLanguage)
-    : needsPackages ? Translations.t("setup.account", uiLanguage) : ""
+  readonly property bool needsAccount: !needsNetwork && (!service.readyCreds || relinking)
+  readonly property int stepNumber: needsNetwork ? 1 : 2
+  readonly property int completedSteps: service.readyNetwork ? 1 : 0
+  readonly property string stepProgress: Translations.t("setup.stepProgress", uiLanguage, stepNumber)
+  readonly property string completedSummary: service.readyNetwork ? ("✓ " + Translations.t("setup.network", uiLanguage)) : ""
   readonly property bool formFilled: username.text.trim() !== "" && passwordField.text !== ""
   readonly property string linkBlockedReason: service.regBusy ? "" : (service.connected ? "Disconnect the VPN before linking an account." : (service.busy ? "Wait for the current operation to finish before linking an account." : ""))
   readonly property string linkBlockedText: service.regBusy ? "" : (service.connected ? Translations.t("setup.blockedConnected", uiLanguage) : (service.busy ? Translations.t("setup.blockedBusy", uiLanguage) : ""))
-  readonly property var focusTarget: needsPackages ? installDependencies : (needsAccount ? username : recheckSetup)
+  readonly property var focusTarget: needsAccount ? username : recheckSetup
   visible: relinking || service.setupCardState !== "ready"
   height: visible ? implicitHeight : 0
   spacing: visible ? Style.space(10) : 0
@@ -68,7 +57,6 @@ Column {
     passwordField.clear()
   }
 
-  // A single actionable step, with completed requirements condensed above it.
   Item {
     visible: root.visible && !root.relinking
     width: parent.width
@@ -98,8 +86,6 @@ Column {
         font.family: root.fontFamily
         font.pixelSize: Style.font.body
         font.weight: Font.DemiBold
-        Accessible.role: Accessible.StaticText
-        Accessible.name: text
       }
     }
 
@@ -129,76 +115,32 @@ Column {
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
     wrapMode: Text.WordWrap
-    Accessible.role: Accessible.StaticText
-    Accessible.name: text
   }
 
   StepRow {
     objectName: "networkStep"
     visible: root.visible && root.needsNetwork
     foreground: root.foreground
-    highlight: root.brandYellow
+    highlight: root.accent
     fontFamily: root.fontFamily
     label: Translations.t("setup.network", root.uiLanguage)
     done: root.service.readyNetwork
     current: root.needsNetwork
-    // Omarchy ships NetworkManager; the tunnel is one of its connections.
     detail: !root.service.readyNm ? Translations.t("setup.networkStopped", root.uiLanguage) : Translations.t("setup.networkDenied", root.uiLanguage)
     detailObjectName: "networkRequirement"
-  }
-
-  StepRow {
-    objectName: "requestsStep"
-    visible: root.visible && root.needsPackages
-    foreground: root.foreground
-    highlight: root.brandYellow
-    fontFamily: root.fontFamily
-    label: Translations.t("setup.requests", root.uiLanguage)
-    done: root.service.readyRequests
-    current: root.needsPackages
-    detail: Translations.t("setup.requestsDetail", root.uiLanguage)
-  }
-
-  Button {
-    id: installDependencies
-    objectName: "installDependencies"
-    visible: root.visible && root.needsPackages
-    width: parent.width
-    text: root.service.depsBusy ? Translations.t("setup.installing", root.uiLanguage) : Translations.t("setup.install", root.uiLanguage)
-    focusable: true
-    bordered: true
-    enabled: !root.service.busy
-    foreground: enabled ? root.brandYellow : root.dim
-    fontFamily: root.fontFamily
-    onClicked: root.service.installDeps()
   }
 
   StepRow {
     objectName: "accountStep"
     visible: root.visible && root.needsAccount && !root.relinking
     foreground: root.foreground
-    highlight: root.brandYellow
+    highlight: root.accent
     fontFamily: root.fontFamily
     label: Translations.t("setup.account", root.uiLanguage)
     done: root.service.readyCreds
     current: root.needsAccount
   }
 
-  Text {
-    objectName: "setupUpcomingStep"
-    visible: root.visible && root.upcomingLabel !== ""
-    width: parent.width
-    text: "→  " + root.upcomingLabel
-    textFormat: Text.PlainText
-    color: root.dim
-    font.family: root.fontFamily
-    font.pixelSize: Style.font.caption
-    elide: Text.ElideRight
-    Accessible.role: Accessible.StaticText
-    Accessible.name: text
-  }
-
-  // ---- Account form --------------------------------------------------------
   Column {
     visible: root.visible && root.needsAccount
     width: parent.width
@@ -267,11 +209,9 @@ Column {
       focusable: true
       bordered: true
       enabled: !root.service.regBusy && !root.service.connected && !root.service.busy && root.formFilled
-      // The host Button has no disabled styling; dim it until it can act.
-      foreground: enabled || root.service.regBusy ? root.brandYellow : root.dim
+      foreground: enabled || root.service.regBusy ? root.accent : root.dim
       fontFamily: root.fontFamily
       tooltipText: root.linkBlockedText || Translations.t("setup.linkTooltip", root.uiLanguage)
-      Accessible.description: tooltipText
       onClicked: root.submit()
     }
 
@@ -285,8 +225,6 @@ Column {
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
       wrapMode: Text.WordWrap
-      Accessible.role: Accessible.StaticText
-      Accessible.name: text
     }
 
     Row {
@@ -312,7 +250,6 @@ Column {
     }
   }
 
-  // Progress text while something runs; an error once it has finished.
   Text {
     objectName: "setupMessage"
     visible: root.visible && root.service.setupMsg !== ""
@@ -323,8 +260,6 @@ Column {
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
     wrapMode: Text.WordWrap
-    Accessible.role: Accessible.AlertMessage
-    Accessible.name: text
   }
 
   Button {
@@ -340,8 +275,6 @@ Column {
     onClicked: root.service.disconnect()
   }
 
-  // Only the current requirement is expanded; completed and next steps are
-  // already described by the compact summary and upcoming hint above.
   component StepRow: Column {
     id: step
     property string label: ""
@@ -349,11 +282,10 @@ Column {
     property string detailObjectName: ""
     property bool done: false
     property bool current: false
-    // Inline components cannot see the card's ids; styling is passed in.
     property color foreground: Commons.Color.foreground
-    property color highlight: "#FFCE00"
+    property color highlight: Commons.Color.accent
     property string fontFamily: Style.font.family
-    readonly property color dim: Qt.darker(foreground, 1.4)
+    readonly property color dim: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.62)
 
     width: parent ? parent.width : 0
     spacing: Style.space(5)

@@ -15,20 +15,37 @@ NM_UUID_NAMESPACE = uuid.UUID("0b5c3f7e-9a61-4d2e-8f3b-6c1d2a7e4b90")
 NM_DNS_PRIORITY = -50
 NM_REQUIRED_PERMISSIONS = ("network-control", "settings.modify.own")
 NMCLI_NOT_FOUND = 10
-# Pre-1.7 releases installed these; they are detected only to offer removal.
-LEGACY_HELPER_PATH = "/usr/local/bin/cyberghost-runner"
-LEGACY_POLKIT_RULE_PATH = "/etc/polkit-1/rules.d/50-cyberghost.rules"
-LEGACY_POLKIT_MARKER_RELATIVE_PATH = os.path.join(".local", "state", "cyberghost", "polkit-rule-installed")
-LEGACY_POLKIT_MARKER_CONTENT = "cyberghost-polkit-rule-v1"
-PLUGIN_VERSION = "1.8.2"
+PLUGIN_VERSION = "2.0.0"
 MAX_CONFIG_BYTES = 64 * 1024
 MAX_HTTP_RESPONSE_BYTES = 64 * 1024
 MAX_SUBPROCESS_INPUT_BYTES = 64 * 1024
 MAX_SUBPROCESS_OUTPUT_BYTES = 64 * 1024
 NATIVE_CONNECT_BUDGET_SECONDS = 120
 ACCOUNT_API_BUDGET_SECONDS = 30
+ACCOUNT_LOCATION_TTL_SECONDS = 15 * 60
 MAX_NATIVE_CANDIDATES = 12
+HEDGED_ADDKEY_STAGGER_SECONDS = 0.25
 ACTIONS = {"connect", "disconnect", "logout"}
+
+# CyberGhost DNS servers live inside 10.0.0.0/8. Any RFC1918 LAN split-tunnel
+# bypass MUST keep these two /32 hosts pinned inside the WireGuard tunnel at a
+# higher rule priority than the LAN bypass rules.
+CYBERGHOST_DNS_SERVERS = ("10.0.0.243", "10.0.0.242")
+CYBERGHOST_DEFAULT_DNS = ("10.0.0.243", "10.0.0.242", "1.1.1.1")
+NM_RULE_PRIO_CG_DNS = 5255
+NM_RULE_PRIO_BYPASS = 5265
+NM_RULE_PRIO_TAILSCALE = 5270
+NM_TAILSCALE_TABLE = 52
+RFC1918_CIDRS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+TAILSCALE_CIDR = "100.64.0.0/10"
+DOCKER_CIDR = "172.17.0.0/16"
+
+DNS_PRESETS = {
+    "cyberghost": (),  # Use the servers returned by /addKey (default: 10.0.0.243, 10.0.0.242, 1.1.1.1)
+    "quad9": ("9.9.9.9", "149.112.112.112"),
+    "mullvad": ("194.242.2.4",),
+    "cloudflare": ("1.1.1.2", "1.0.0.2"),
+}
 
 # CyberGhost account/device API — endpoints and the app key below are the same
 # ones embedded in the official cyberghostvpn CLI (verified against its 1.4.1 build).
@@ -141,11 +158,6 @@ CITY_MAP = {
     "ZA": "johannesburg",
 }
 
-# The vendor's city spelling and its dialup hostname prefix are not always the
-# same. Keep CITY_MAP suitable for CLI inventory queries, and override only the
-# endpoint prefix where the live DNS differs. Verified by resolving and
-# TLS-checking the nodes (see `probe`): Ukraine serves kiev-*, Italy milano-*
-# (also rome-*), Israel jerusalem-*, Kazakhstan astana-* and Morocco rabat-*.
 DIALUP_CITY_MAP = {
     **CITY_MAP,
     "UA": "kiev",
@@ -153,26 +165,16 @@ DIALUP_CITY_MAP = {
     "IL": "jerusalem",
     "KZ": "astana",
     "MA": "rabat",
-    # From CyberGhost's own server list: Bosnia is served from Travnik
-    # and China from Shenzhen (the old "hongkong" guess landed in Hong Kong).
     "BA": "travnik",
     "CN": "shenzhen",
 }
 
-# Without the vendor CLI there is no live inventory. Rather than trusting a
-# few fixed racks (dead racks stall connect; many countries use others), probe
-# this pool and try only hosts that answer, fastest first. Racks seen live
-# range from 401 to 418.
 DIALUP_RACKS = tuple(range(401, 421))
 DIALUP_INSTANCES = ("01", "02", "03")
 ENDPOINT_PROBE_BUDGET_SECONDS = 4.0
 ENDPOINT_PROBE_TIMEOUT_SECONDS = 2.5
 ENDPOINT_PROBE_GRACE_SECONDS = 1.0
 LIVE_INVENTORY_BUDGET_SECONDS = 6
-# Real server names live in a per-user cache built from the user's own
-# account: connects refresh their country, and a paced background sync fills
-# every country while the login session (about a day) is valid. Nothing is
-# bundled or shared between users.
 SERVER_CACHE_RELATIVE_PATH = os.path.join(".cache", "cyberghost", "servers.json")
 SYNC_LOCK_RELATIVE_PATH = os.path.join(".cache", "cyberghost", "sync.lock")
 SYNC_PACE_SECONDS = 5
@@ -180,12 +182,9 @@ SYNC_REFRESH_SECONDS = 7 * 86400
 SYNC_STATE_RELATIVE_PATH = os.path.join(".cache", "cyberghost", "sync-state.json")
 LIFECYCLE_LOCK_RELATIVE_PATH = os.path.join(".cache", "cyberghost", "lifecycle.lock")
 LIFECYCLE_LOCK_WAIT_SECONDS = 30
-# After a rate limit or rejected session, wait before any automatic restart.
 SYNC_BACKOFF_SECONDS = {429: 15 * 60, 401: 60 * 60}
 MAX_SERVER_LIST_BYTES = 2 * 1024 * 1024
-# Probing every known server of a large country would be slow and noisy.
 PROBE_SAMPLE_SIZE = 48
-# About 500 bytes per server; the largest countries list a few thousand.
 MAX_INVENTORY_RESPONSE_BYTES = 4 * 1024 * 1024
 
 _HANDSHAKE_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}

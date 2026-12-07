@@ -2,19 +2,21 @@
   "schemaVersion": 1,
   "id": "miguel.cyberghost",
   "name": "CyberGhost VPN",
-  "version": "1.8.2",
+  "version": "2.0.0",
   "author": "Miguel",
   "license": "MIT",
-  "description": "CyberGhost WireGuard connections through NetworkManager, with country switching in the Omarchy bar.",
+  "description": "Theme-adaptive CyberGhost WireGuard tunnel instrument with live vector map, throughput sparkline, split-tunneling, and 4-pill leak audit.",
   "kinds": [
+    "service",
     "bar-widget"
   ],
   "entryPoints": {
+    "service": "Service.qml",
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
     "displayName": "CyberGhost VPN",
-    "description": "Choose a country and connect over WireGuard as a NetworkManager connection, with automatic server selection.",
+    "description": "Native WireGuard tunnel control with live map, throughput sparkline, split-tunneling, and leak verification.",
     "category": "Network",
     "allowMultiple": false,
     "defaultSection": "right",
@@ -22,7 +24,18 @@
       "refreshIntervalSec": 8,
       "defaultCountry": "PT",
       "hideDetails": true,
-      "reduceMotion": false
+      "reduceMotion": false,
+      "barStyle": "pill",
+      "accentMode": "theme",
+      "dropGuardEnabled": true,
+      "splitLan": false,
+      "splitTailscale": true,
+      "splitDocker": false,
+      "dnsPreset": "cyberghost",
+      "persistConnection": false,
+      "autoConnectUntrustedWifi": false,
+      "trustedSsids": "",
+      "hyprlandRules": ""
     },
     "schema": [
       {
@@ -51,8 +64,85 @@
         "key": "reduceMotion",
         "type": "boolean",
         "label": "Reduce connection animations",
-        "description": "Disable pulsing connection indicators.",
+        "description": "Disable pulsing connection indicators and animated map arcs.",
         "defaultValue": false
+      },
+      {
+        "key": "barStyle",
+        "type": "string",
+        "label": "Bar indicator style",
+        "description": "Choose icon, pill, throughput, or ping display in the Omarchy bar.",
+        "defaultValue": "pill"
+      },
+      {
+        "key": "accentMode",
+        "type": "string",
+        "label": "Accent color mode",
+        "description": "Follow the active Omarchy theme accent or use CyberGhost Gold.",
+        "defaultValue": "theme"
+      },
+      {
+        "key": "dropGuardEnabled",
+        "type": "boolean",
+        "label": "Drop Guard alert overlay",
+        "description": "Show an alert overlay if the VPN tunnel drops unexpectedly.",
+        "defaultValue": true
+      },
+      {
+        "key": "splitLan",
+        "type": "boolean",
+        "label": "Bypass local LAN (RFC1918)",
+        "description": "Allow direct local network traffic while keeping CyberGhost DNS inside the tunnel.",
+        "defaultValue": false
+      },
+      {
+        "key": "splitTailscale",
+        "type": "boolean",
+        "label": "Bypass Tailscale mesh",
+        "description": "Route 100.64.0.0/10 through Tailscale table 52 alongside the VPN.",
+        "defaultValue": true
+      },
+      {
+        "key": "splitDocker",
+        "type": "boolean",
+        "label": "Bypass Docker bridge",
+        "description": "Allow local Docker bridge 172.17.0.0/16 traffic directly.",
+        "defaultValue": false
+      },
+      {
+        "key": "dnsPreset",
+        "type": "string",
+        "label": "Tunnel DNS preset",
+        "description": "cyberghost, quad9, mullvad, cloudflare, or custom.",
+        "defaultValue": "cyberghost"
+      },
+      {
+        "key": "persistConnection",
+        "type": "boolean",
+        "label": "Auto-connect on boot (NetworkManager)",
+        "description": "Persist the WireGuard connection profile in NetworkManager instead of in-memory only.",
+        "defaultValue": false
+      },
+      {
+        "key": "autoConnectUntrustedWifi",
+        "type": "boolean",
+        "label": "Auto-connect on untrusted Wi-Fi",
+        "description": "Connect automatically when joining a Wi-Fi network not listed in Trusted SSIDs.",
+        "defaultValue": false
+      },
+      {
+        "key": "trustedSsids",
+        "type": "string",
+        "label": "Trusted Wi-Fi SSIDs",
+        "description": "Comma-separated Wi-Fi network names that do not trigger auto-connect.",
+        "defaultValue": ""
+      },
+      {
+        "key": "hyprlandRules",
+        "type": "string",
+        "label": "Hyprland workspace/app rules",
+        "description": "Optional comma-separated workspace or window rules that activate a VPN profile.",
+        "defaultValue": ""
       }
     ]
   }

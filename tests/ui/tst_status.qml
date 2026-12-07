@@ -86,13 +86,12 @@ TestCase {
   function test_dismissalPreservesStaleTunnelWarning() {
     model.lastError = "Clipboard copy timed out."
     model.tunnelStale = true
-    model.actionStatus = "Connected successfully"
     var notice = createTemporaryObject(factory, this)
     mouseClick(findChild(notice, "dismissNotice"))
     verify(notice.visible)
     verify(notice.message.indexOf("No traffic received") >= 0)
     verify(findChild(notice, "statusRecheck").visible)
     model.tunnelStale = false
-    compare(notice.message, model.actionStatus)
+    verify(!notice.visible)
   }
 }

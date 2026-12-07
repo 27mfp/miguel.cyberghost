@@ -1,72 +1,32 @@
 #!/usr/bin/env python3
-"""Keep the marketplace preview and the documented screenshot identical.
-
-`manifest.json` does not name the preview image, but the marketplace listing
-uses the repository-root `preview.png`, while the README embeds
-`docs/screenshots/screenshot-connected.png`. They were a manual copy of the
-same capture and had already drifted once, so this script owns the link.
-
-Usage:
-    python3 scripts/sync-preview.py --check   # CI/release gate (default)
-    python3 scripts/sync-preview.py --write   # refresh preview.png
-    python3 scripts/sync-preview.py --from CAPTURE.png   # replace both
-"""
+"""Verify that preview.png exists as a crisp 16:9 hero banner."""
 
 import argparse
-import hashlib
-import shutil
-import sys
+import struct
 from pathlib import Path
-from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 PREVIEW = ROOT / "preview.png"
-CANONICAL = ROOT / "docs" / "screenshots" / "screenshot-connected.png"
 
 
-def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def check() -> int:
-    for path in (PREVIEW, CANONICAL):
-        if not path.is_file():
-            print(f"missing image: {path.relative_to(ROOT)}", file=sys.stderr)
-            return 1
-    if digest(PREVIEW) != digest(CANONICAL):
-        print(
-            "preview.png and docs/screenshots/screenshot-connected.png differ.\n"
-            "Run: python3 scripts/sync-preview.py --write",
-            file=sys.stderr,
-        )
-        return 1
-    print(f"preview in sync: {digest(PREVIEW)[:16]}…")
-    return 0
-
-
-def write(source: Optional[Path] = None) -> int:
-    source = source or CANONICAL
-    if not source.is_file():
-        print(f"missing source image: {source}", file=sys.stderr)
-        return 1
-    CANONICAL.parent.mkdir(parents=True, exist_ok=True)
-    if source.resolve() != CANONICAL.resolve():
-        shutil.copyfile(source, CANONICAL)
-    shutil.copyfile(CANONICAL, PREVIEW)
-    print(f"synchronized {PREVIEW.relative_to(ROOT)} from {CANONICAL.relative_to(ROOT)}")
-    return 0
+def png_dimensions(path: Path) -> tuple[int, int]:
+    header = path.read_bytes()[:24]
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path} is not a valid PNG file")
+    return struct.unpack(">II", header[16:24])
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--check", action="store_true", help="fail when the images differ (default)")
-    group.add_argument("--write", action="store_true", help="copy the documented screenshot to preview.png")
-    group.add_argument("--from", dest="source", type=Path, help="replace both images from a capture")
-    args = parser.parse_args()
-    if args.write or args.source:
-        return write(args.source)
-    return check()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Verify preview.png is a valid 16:9 PNG")
+    parser.parse_args()
+    if not PREVIEW.is_file():
+        raise SystemExit(f"missing {PREVIEW}")
+    width, height = png_dimensions(PREVIEW)
+    if width < 1280 or height < 720 or abs((width / height) - (16 / 9)) > 0.02:
+        raise SystemExit(f"preview.png must be 16:9 >=1280x720, got {width}x{height}")
+    print(f"preview valid: {PREVIEW} ({width}x{height})")
+    return 0
 
 
 if __name__ == "__main__":

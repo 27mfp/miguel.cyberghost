@@ -1,25 +1,4 @@
-"""Compatibility facade for the historical single-module runner.
-
-Tests (and any external caller) import the backend through
-``cyberghost_runner`` and patch attributes on that module object, for example
-``monkeypatch.setattr(runner, "nm_active_state", fake)``. After the split the
-real function lives in a submodule, so a plain re-export would let a patch on
-the facade be silently ignored by the submodule that calls the function.
-
-``CompatModule`` keeps that contract:
-
-* every exported name is copied onto the facade, so ``mock.patch.object``
-  recognises it as a real module attribute and can restore it;
-* assigning a name owned by a submodule writes it into every submodule that
-  already holds that global. That is exactly the set of call sites which would
-  have observed the patch in the old monolith;
-* a few module-level values are *rebound* at runtime instead of mutated in
-  place (the pinned-TLS probe caches). Those are never copied: reads always
-  resolve through ``__getattr__`` to the owning submodule, so a facade read
-  cannot return an import-time snapshot.
-
-The behaviour is covered by ``tests/test_module_facade.py``.
-"""
+"""Compatibility facade for the historical single-module runner."""
 
 import types
 
@@ -28,9 +7,8 @@ _SKIP_PREFIX = "__"
 # Rebound (not mutated) module state: never snapshot these on a facade.
 LIVE_STATE_NAMES = frozenset(
     {
-        "_MAPPED_ADAPTER_CLASSES",
-        "_MAPPED_HTTPS_PROBE_ERROR",
-        "_MAPPED_HTTPS_PROBE_OK",
+        "_ACCOUNT_LOCATION_CACHE",
+        "_SERVER_CACHE_MEMORY",
     }
 )
 
@@ -52,8 +30,6 @@ class CompatModule(types.ModuleType):
         for module in owners:
             setattr(module, name, value)
         if owners and name not in self.__dict__:
-            # Live state was never copied: keep resolving it through the owner
-            # so reads observe later in-place rebinding.
             return
         super().__setattr__(name, value)
 

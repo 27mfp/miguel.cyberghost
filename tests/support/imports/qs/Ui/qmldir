@@ -1,6 +1,7 @@
 module qs.Ui
 BorderSurface 1.0 BorderSurface.qml
 Button 1.0 Button.qml
+OverlayWindow 1.0 OverlayWindow.qml
 PanelSeparator 1.0 PanelSeparator.qml
 TextField 1.0 TextField.qml
 Dropdown 1.0 SearchableDropdown.qml

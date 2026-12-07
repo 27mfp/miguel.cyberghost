@@ -2,9 +2,7 @@
 
 The public surface is the historical ``cyberghost_runner`` module surface: the
 package delegates reads and attribute patches to the submodules below, so
-existing CLI, QML and test call sites keep working unchanged. Import order
-matters only in that it must be acyclic; ``credentials.logout`` imports the
-NetworkManager lifecycle lazily.
+existing CLI, daemon and test call sites keep working unchanged.
 """
 
 import sys
@@ -13,10 +11,11 @@ from . import (
     cli,
     constants,
     credentials,
+    http_pool,
     networkmanager,
+    onboarding,
     server_data,
     server_selection,
-    setup,
     system,
     transport,
     validation,
@@ -29,6 +28,7 @@ _compat_submodules = (
     constants,
     system,
     validation,
+    http_pool,
     transport,
     wireguard,
     credentials,
@@ -36,7 +36,7 @@ _compat_submodules = (
     server_data,
     server_selection,
     networkmanager,
-    setup,
+    onboarding,
     cli,
 )
 
@@ -45,7 +45,6 @@ __all__ = sorted(
         name
         for module in _compat_submodules
         for name in vars(module)
-        # Module dunders (__name__, __file__, ...) stay module-local.
         if not (name.startswith("__") and name.endswith("__"))
     }
     | set(LIVE_STATE_NAMES)

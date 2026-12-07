@@ -18,12 +18,11 @@ transport_module = importlib.import_module("cyberghost.transport")
 
 
 def test_facade_exposes_functions_constants_and_stdlib_modules():
-    assert runner.PLUGIN_VERSION == "1.8.2"
+    assert runner.PLUGIN_VERSION == "2.0.0"
     assert runner.INTERFACE == "cyberghost"
     assert runner.connect is backend.networkmanager.connect
     assert runner.os is backend.server_data.os
     assert runner.time is backend.server_data.time
-    assert runner.importlib.util is not None
     assert callable(runner.main)
 
 
@@ -57,14 +56,15 @@ def test_patching_the_facade_restores_every_copy(monkeypatch):
 
 
 def test_rebound_module_state_is_read_live():
-    """A cached facade snapshot would hide the probe result set at runtime."""
-    transport_module._MAPPED_HTTPS_PROBE_OK = None
+    """A cached facade snapshot would hide runtime cache updates."""
+    sd = backend.server_data
+    sd._ACCOUNT_LOCATION_CACHE = None
     try:
-        assert runner._MAPPED_HTTPS_PROBE_OK is None
-        transport_module._MAPPED_HTTPS_PROBE_OK = True
-        assert runner._MAPPED_HTTPS_PROBE_OK is True
+        assert runner._ACCOUNT_LOCATION_CACHE is None
+        sd._ACCOUNT_LOCATION_CACHE = ("fp", 9999.0, ("7", 38.7, -9.1))
+        assert runner._ACCOUNT_LOCATION_CACHE == ("fp", 9999.0, ("7", 38.7, -9.1))
     finally:
-        transport_module._MAPPED_HTTPS_PROBE_OK = None
+        sd._ACCOUNT_LOCATION_CACHE = None
 
 
 def test_unknown_attribute_raises_attribute_error():

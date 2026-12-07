@@ -1,88 +1,87 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Translations.js" as Translations
 
-// Shared recovery surface, including errors that occur before setup completes.
+// Compact inline notice shown ONLY when an error, unknown status, stale tunnel,
+// or unmanaged tunnel occurs.
 Rectangle {
   id: root
+
   required property var service
   property color foreground: Commons.Color.foreground
   property string fontFamily: Style.font.family
-  property bool showInformational: true
+
   readonly property string uiLanguage: typeof Commons.I18n !== "undefined" ? Commons.I18n.language : "en"
-  readonly property bool problem: service.lastError !== "" || service.statusProbeError !== "" || service.statusUnknown || service.tunnelStale || service.legacyTunnel
-  readonly property bool needsStatusCheck: service.statusProbeError !== "" || service.statusUnknown || service.tunnelStale
   readonly property string message: {
-    if (service.statusProbeError !== "")
-      return Translations.message(service.statusProbeError, uiLanguage)
-    if (service.statusUnknown)
-      return Translations.t("notice.unknown", uiLanguage)
-    if (service.lastError !== "")
-      return Translations.message(service.lastError, uiLanguage)
-    if (service.legacyTunnel)
-      return Translations.t("notice.legacy", uiLanguage)
-    if (service.tunnelStale)
-      return Translations.t("notice.noTraffic", uiLanguage, Math.round(service.rxIdleSec / 60))
-    if (!root.showInformational)
-      return ""
-    if (service.actionStatus !== "")
-      return Translations.message(service.actionStatus, uiLanguage)
-    return Translations.message(service.applyHint, uiLanguage)
+    if (!service) return ""
+    if (service.statusUnknown) return service.statusProbeError || Translations.t("notice.unknown", uiLanguage)
+    if (service.legacyTunnel) return Translations.t("notice.legacy", uiLanguage)
+    if (service.lastError !== "") return Translations.message(service.lastError, uiLanguage)
+    if (service.tunnelStale) return Translations.t("notice.noTraffic", uiLanguage, Math.max(1, Math.floor((service.rxIdleSec || 60) / 60)))
+    return ""
   }
+  readonly property bool isRecoverable: !!(service && (service.statusUnknown || service.legacyTunnel || service.tunnelStale))
+  readonly property bool isDismissable: !!(service && !service.statusUnknown && !service.legacyTunnel && service.lastError !== "")
+
   objectName: "statusBanner"
   visible: message !== ""
-  width: parent ? parent.width : 300
-  implicitHeight: visible ? content.implicitHeight + Style.space(12) : 0
+  implicitHeight: visible ? row.implicitHeight + Style.space(12) : 0
   height: implicitHeight
-  radius: Style.cornerRadius > 0 ? Style.space(6) : 0
-  readonly property color noticeColor: problem ? Commons.Color.urgent : Commons.Color.accent
-  color: Qt.rgba(noticeColor.r, noticeColor.g, noticeColor.b, 0.12)
-  border.width: 1
-  border.color: Qt.rgba(noticeColor.r, noticeColor.g, noticeColor.b, 0.3)
+  radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : 0
+  color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.14)
+  border.width: visible ? 1 : 0
+  border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.45)
 
-  Column {
-    id: content
-    x: Style.space(6)
-    y: Style.space(6)
-    width: parent.width - Style.space(12)
-    spacing: Style.space(6)
+  Row {
+    id: row
+    visible: root.visible
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.verticalCenter: parent.verticalCenter
+    anchors.margins: Style.space(8)
+    spacing: Style.space(8)
 
     Text {
       objectName: "statusNoticeText"
-      width: parent.width
+      width: Math.max(40, parent.width - (recheckBtn.visible ? recheckBtn.width + parent.spacing : 0) - (dismissBtn.visible ? dismissBtn.width + parent.spacing : 0))
+      anchors.verticalCenter: parent.verticalCenter
       text: root.message
       textFormat: Text.PlainText
-      color: root.problem ? Commons.Color.urgent : root.foreground
+      color: root.foreground
       font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: Style.font.caption
       wrapMode: Text.WordWrap
-      Accessible.role: Accessible.StaticText
-      Accessible.name: text
     }
+
     Button {
+      id: recheckBtn
       objectName: "statusRecheck"
-      visible: root.needsStatusCheck
-      text: Translations.t("notice.recheck", root.uiLanguage)
-      iconText: ""
-      focusable: true
-      enabled: !root.service.busy
+      visible: root.isRecoverable && !root.isDismissable
+      enabled: !(root.service && root.service.busy)
+      anchors.verticalCenter: parent.verticalCenter
+      text: "Recheck"
+      fontSize: Style.font.caption
+      horizontalPadding: Style.space(6)
+      verticalPadding: Style.space(3)
       foreground: root.foreground
       fontFamily: root.fontFamily
-      Accessible.name: Translations.t("notice.recheckAccessible", root.uiLanguage)
-      tooltipText: Translations.t("notice.recheckTooltip", root.uiLanguage)
       onClicked: root.service.recheck()
     }
+
     Button {
+      id: dismissBtn
       objectName: "dismissNotice"
-      visible: root.service.lastError !== "" && !root.service.statusUnknown && root.service.statusProbeError === ""
-      text: Translations.t("notice.dismiss", root.uiLanguage)
-      focusable: true
+      visible: root.isDismissable
+      anchors.verticalCenter: parent.verticalCenter
+      text: "Dismiss"
+      fontSize: Style.font.caption
+      horizontalPadding: Style.space(6)
+      verticalPadding: Style.space(3)
       foreground: root.foreground
       fontFamily: root.fontFamily
-      Accessible.name: Translations.t("notice.dismissAccessible", root.uiLanguage)
-      tooltipText: Translations.t("notice.dismissTooltip", root.uiLanguage)
       onClicked: root.service.lastError = ""
     }
   }

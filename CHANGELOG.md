@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0 — 2026-12-07
+
+- **100% Python stdlib & Zero Marketplace Capabilities**: Replaced `requests`/`urllib3` with a thread-safe keep-alive `http.client` pool and `PinnedHTTPSConnection` (`cyberghost/http_pool.py`), renamed `cyberghost/setup.py` to `cyberghost/onboarding.py`, removed all legacy scripts and `sudo`/`pkexec`/package-manager paths (`allowed-capabilities.json` is now `[]`).
+- **Persistent Zero-Poll NDJSON Daemon (`cyberghost_daemon.py`)**: Long-lived read-only `gdbus monitor` for NetworkManager events + direct `/sys/class/net/cyberghost` telemetry (1 Hz while open & connected, 0.1 Hz closed & connected, 0 Hz disconnected) with triple orphan protection (`PR_SET_PDEATHSIG` + `stdin` EOF + graceful `shutdown`).
+- **True Singleton Service & Stateless Bar Widget**: Updated `manifest.json` to `kinds: ["service", "bar-widget"]`, supporting 4 bar styles (`icon`, `pill`, `throughput`, `ping`) plus stacked vertical bars, lazy `DropGuardOverlay`, and fuzzy `CommandPalette`.
+- **Theme-Adaptive Tunnel Instrument UI (`420px × ~510px`, zero scroll)**: GPU `Shape.CurveRenderer` Natural Earth world map (`WorldMapHero.qml`), 94 geometric vector flags (`FlagBadge.qml`), `OddEvenFill` transparent-bar-safe `GhostIcon.qml`, 1 Hz dual-channel `ThroughputSparkline.qml`, and 4-pill `LeakVerifierBar.qml`.
+- **Routing & Reliability**: Preserved server load %, NoSpy flags, multi-city inventory, and TCP:1337 RTT ms; added hedged 2-way `/addKey`, Quick-Hop IP rotation, unprivileged NM split-tunneling (LAN with mandatory priority-5255 exception for `10.0.0.242/243`, Tailscale table 52, Docker, validated custom CIDRs), DNS presets, Named Profiles, opt-in persistent NM auto-connect, and untrusted Wi-Fi auto-connect.
+
 ## 1.8.2 — 2026-11-26
 
 - Update the development tools and run the CI test matrix with the declared dependencies. Keep the Python 3.9 mypy target and use compatible pytest and Requests versions on Python 3.9.

@@ -82,7 +82,8 @@ def test_manifest_schema_and_validity():
     assert data.get("id") == "miguel.cyberghost"
     assert data.get("version") == runner.PLUGIN_VERSION
     assert data.get("entryPoints", {}).get("barWidget") == "BarWidget.qml"
-    assert data["kinds"] == ["bar-widget"]
+    assert data.get("entryPoints", {}).get("service") == "Service.qml"
+    assert data["kinds"] == ["service", "bar-widget"]
     for entry in data["entryPoints"].values():
         assert (ROOT / entry).is_file()
     assert data.get("barWidget", {}).get("description")
@@ -186,30 +187,18 @@ def test_main_reports_legacy_tunnel_code_for_the_ui():
 
 
 def test_ui_privilege_boundary_contract():
-    # Inspect every production component: moving code must not evade this guard.
+    # v2.0 zero-capability contract: zero pkexec, zero sudo, zero package-manager calls, zero StdioCollector.
     qml = "\n".join(path.read_text() for path in ROOT.glob("*.qml"))
-    # The only privileged call left is the pre-1.7 helper removing its own tunnel.
-    assert qml.count("/usr/bin/pkexec") == 1
-    assert '["/usr/bin/pkexec", root.legacyHelperPath, "disconnect", "--json"]' in qml
+    assert "/usr/bin/pkexec" not in qml
     assert "/usr/bin/sudo" not in qml and '"sudo"' not in qml
     assert "install-helper.sh" not in qml
-    assert '"/usr/bin/python3", root.runnerPath, "connect"' in qml
-    assert '"/usr/bin/python3", root.runnerPath, "disconnect", "--json"' in qml
-    assert '"/usr/bin/python3", root.runnerPath, "logout", "--json"' in qml
+    assert "omarchy-pkg-add" not in qml
+    assert "omarchy pkg add" not in qml
     assert "StdioCollector" not in qml
     assert '"CG_PASSWORD"' not in qml
-    assert '"servers"' in (ROOT / "ServerInventory.qml").read_text()
-    assert '"--server"' in qml
-    # Omarchy's convention for sudo work: a visible floating terminal. The
-    # plugin path reaches it through the environment, not the command string.
-    assert "omarchy-launch-floating-terminal-with-presentation" in qml
-    assert "omarchy-pkg-add python-requests" in qml
-    assert '"bash \\"$CYBERGHOST_LEGACY_CLEANUP\\""' in qml
-    assert "https://ipwho.is/?type=ipv4" in qml
-    # The plain (no-params) URL must not reappear — that path returns IPv6
-    # on most hosts today, which is rarely what the user wants to see.
-    assert 'https://ipwho.is/"' not in qml
-    assert "https://ipwho.is/," not in qml
+    assert "cyberghost_daemon.py" in qml
+    assert "Shape.CurveRenderer" in qml
+    assert "OddEvenFill" in qml
 
 
 def test_country_tables_stay_in_sync_with_the_qml_selector():
@@ -233,22 +222,23 @@ def test_country_tables_stay_in_sync_with_the_qml_selector():
 
 
 def test_bar_widget_ipc_contract():
-    """The bar entry point owns the documented IPC surface and election guard."""
+    """Singleton Service owns IPC; BarWidget exposes open/close/toggle/togglePanel/closeForPopoutSwitch."""
     bar = (ROOT / "BarWidget.qml").read_text()
-    assert "IpcHandler" in bar
-    for method in ("open", "close", "show", "hide", "toggle", "refresh", "connect", "disconnect"):
+    for method in ("open", "close", "toggle", "togglePanel", "closeForPopoutSwitch", "refresh"):
         assert f"function {method}(" in bar
-    # Only the elected first widget answers IPC, while every monitor keeps its
-    # own click target and panel anchor.
-    assert "moduleWidgets(root.moduleName)[0] === root" in bar
-    assert "ServiceUtils.barTooltip" in bar
+    assert 'serviceFor("miguel.cyberghost")' in bar
 
-
-def test_ui_contract_uses_json_actions_and_separate_streaming_stderr():
     service = (ROOT / "Service.qml").read_text()
-    assert '"--json"' in service
-    assert '"--no-cli"' not in service
-    assert 'import "ServiceUtils.js" as ServiceUtils' in service
-    assert "streamingServicesErrorOutput" in service
-    assert "ServiceUtils.parseActionResult" in service
-    assert 'result.code === "legacy_tunnel"' in service
+    assert "IpcHandler" in service
+    for method in ("connect", "disconnect", "toggle", "hop", "audit", "palette", "refresh"):
+        assert f"function {method}(" in service
+
+
+def test_ui_contract_uses_persistent_ndjson_daemon():
+    service = (ROOT / "Service.qml").read_text()
+    assert "cyberghost_daemon.py" in service
+    assert '"set_ui_state"' in service
+    assert '"integrity_audit"' in service
+    assert '"probe_favorites"' in service
+    assert "DropGuardOverlay" in service
+    assert "CommandPalette" in service

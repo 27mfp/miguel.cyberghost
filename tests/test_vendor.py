@@ -37,7 +37,7 @@ def test_cli_crash_reports_account_recovery_instead_of_bootloader_footer():
         "[461047] Failed to execute script 'cyberghostvpn' due to unhandled exception!\n"
     )
     message = runner.clean_command_error(error)
-    assert "cyberghostvpn --setup" in message
+    assert "Link your account" in message
     assert "461047" not in message
     assert "Traceback" not in message
 

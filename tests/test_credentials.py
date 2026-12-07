@@ -86,14 +86,11 @@ def test_check_output_shape():
 
     buf = io.StringIO()
     with mock.patch.object(runner, "system_binary_available", return_value=False):
-        with mock.patch.object(runner.importlib.util, "find_spec", return_value=object()):
-            with mock.patch.object(runner, "load_account", side_effect=RuntimeError("not configured")):
-                with mock.patch.object(runner, "nm_available", return_value=True):
-                    with mock.patch.object(runner, "nm_permission", return_value="yes"):
-                        with mock.patch.object(runner, "secure_system_file", return_value=False):
-                            with mock.patch.object(runner, "user_polkit_marker_installed", return_value=False):
-                                with redirect_stdout(buf):
-                                    runner.check()
+        with mock.patch.object(runner, "load_account", side_effect=RuntimeError("not configured")):
+            with mock.patch.object(runner, "nm_available", return_value=True):
+                with mock.patch.object(runner, "nm_permission", return_value="yes"):
+                    with redirect_stdout(buf):
+                        runner.check()
     data = json.loads(buf.getvalue())
     expected_keys = {
         "nm",

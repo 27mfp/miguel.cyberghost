@@ -126,7 +126,7 @@ def test_generated_keys_are_a_fresh_matching_pair():
 
 def test_profile_is_in_memory_full_tunnel_with_exclusive_vpn_dns():
     args = profile_args()
-    pairs = dict(zip(args[::2], args[1::2]))
+    pairs = dict(zip(args[::2], args[1::2], strict=True))
     assert args[:4] == ["connection", "add", "save", "no"]
     assert pairs["connection.uuid"] == UUID
     assert pairs["connection.autoconnect"] == "no"
@@ -144,7 +144,7 @@ def test_profile_is_in_memory_full_tunnel_with_exclusive_vpn_dns():
 
 
 def test_profile_brackets_ipv6_endpoints():
-    peers = dict(zip(*[iter(profile_args(server_host="2001:db8::20"))] * 2))["wireguard.peers"]
+    peers = dict(zip(*[iter(profile_args(server_host="2001:db8::20"))] * 2, strict=True))["wireguard.peers"]
     assert "endpoint=[2001:db8::20]:1337" in peers
 
 

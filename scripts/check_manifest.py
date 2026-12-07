@@ -24,14 +24,19 @@ def main() -> int:
         fail("schemaVersion must be 1")
     if manifest.get("id") != "miguel.cyberghost":
         fail("id must be miguel.cyberghost")
-    if manifest.get("kinds") != ["bar-widget"]:
-        fail("native release must declare only the bar-widget kind")
+    if manifest.get("kinds") != ["service", "bar-widget"]:
+        fail("v2.0 release must declare only ['service', 'bar-widget'] kinds")
 
     entrypoints = manifest.get("entryPoints")
-    if not isinstance(entrypoints, dict) or entrypoints.get("barWidget") != "BarWidget.qml":
-        fail("entryPoints.barWidget must be BarWidget.qml")
-    if not (ROOT / "BarWidget.qml").is_file():
-        fail("BarWidget.qml is missing")
+    if (
+        not isinstance(entrypoints, dict)
+        or entrypoints.get("service") != "Service.qml"
+        or entrypoints.get("barWidget") != "BarWidget.qml"
+    ):
+        fail("entryPoints must declare service=Service.qml and barWidget=BarWidget.qml")
+    for rel in entrypoints.values():
+        if not (ROOT / rel).is_file():
+            fail(f"entrypoint is missing: {rel}")
 
     bar = manifest.get("barWidget")
     if not isinstance(bar, dict):

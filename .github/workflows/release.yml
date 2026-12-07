@@ -59,13 +59,13 @@ jobs:
 
       - name: Validate plugin files
         run: |
-          python -m py_compile cyberghost_runner.py cyberghost/*.py scripts/*.py
+          python -m py_compile cyberghost_runner.py cyberghost_daemon.py cyberghost/*.py scripts/*.py
           python scripts/check_manifest.py
           python scripts/sync-preview.py --check
-          for file in install.sh fresh-install.sh scripts/*.sh; do
+          for file in scripts/*.sh; do
             bash -n "$file"
           done
-          shellcheck install.sh fresh-install.sh scripts/*.sh
+          shellcheck scripts/*.sh
           for file in *.qml tests/qml/*.qml tests/ui/*.qml tests/visual/*.qml; do
             /usr/lib/qt6/bin/qmlformat "$file" >/dev/null
           done

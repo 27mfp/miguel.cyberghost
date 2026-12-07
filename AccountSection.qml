@@ -5,9 +5,8 @@ import qs.Commons as Commons
 import qs.Ui
 import "Translations.js" as Translations
 
-// Signed-in identity and logout. Only the plugin's own login (native.ini) can
-// be logged out here; an account read from the vendor CLI's config.ini is
-// shown but left to that CLI, since the plugin never deletes vendor files.
+// Signed-in identity and logout. Uses theme-adaptive opacity (never Qt.darker!)
+// so secondary text remains crisp and accessible on both light and dark themes.
 Column {
   id: root
   required property var service
@@ -17,9 +16,8 @@ Column {
   property bool relinking: false
   readonly property bool needsRelink: pluginLogin && !service.syncingServers && service.serverList === "probe"
   readonly property string uiLanguage: typeof Commons.I18n !== "undefined" ? Commons.I18n.language : "en"
-  readonly property color dim: Qt.darker(foreground, 1.4)
+  readonly property color dim: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.62)
   readonly property bool pluginLogin: service.accountSource === "native"
-  // Two-step confirmation, disarmed automatically after a few seconds.
   property bool armed: false
   visible: service.setupDone && service.readyCreds
   height: visible ? implicitHeight : 0
@@ -92,7 +90,6 @@ Column {
       Text {
         objectName: "accountName"
         width: parent.width
-        // An email address is personal; privacy mode masks it too.
         text: root.service.hideDetails ? Translations.t("account.hidden", root.uiLanguage) : (root.service.accountName || Translations.t("account.generic", root.uiLanguage))
         textFormat: Text.PlainText
         color: root.foreground
@@ -103,10 +100,9 @@ Column {
       Text {
         objectName: "accountSourceText"
         width: parent.width
-        // A live session reads CyberGhost's own server list; once it expires
-        // connects still work by probing, and linking again refreshes it.
-        // Wrap status independently; actionable relinking guidance lives below.
-        text: (root.pluginLogin ? Translations.t("account.device", root.uiLanguage) : Translations.t("account.cli", root.uiLanguage)) + (root.service.syncingServers ? Translations.t("account.sync", root.uiLanguage, root.service.syncProgress) : (root.service.serverList === "live" ? Translations.t("account.live", root.uiLanguage) : ""))
+        text: (root.pluginLogin ? Translations.t("account.device", root.uiLanguage) : Translations.t("account.cli", root.uiLanguage))
+          + (root.service.syncingServers ? Translations.t("account.sync", root.uiLanguage, root.service.syncProgress)
+            : (root.service.serverList === "live" ? Translations.t("account.live", root.uiLanguage) : Translations.t("account.relink", root.uiLanguage)))
         textFormat: Text.PlainText
         color: root.dim
         font.family: root.fontFamily
@@ -165,10 +161,6 @@ Column {
     }
   }
 
-  // Qt 6.4 cannot instantiate a Component declared in a
-  // `ComponentBehavior: Bound` file through Loader.sourceComponent. Load the
-  // standalone component by URL instead and rebind reactive properties after
-  // creation; this also keeps the required `service` initialised at creation.
   Loader {
     id: relinkLoader
     width: parent.width
