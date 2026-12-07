@@ -100,7 +100,7 @@ Item {
       Rectangle {
         width: clipBox.width * 0.45
         height: clipBox.height * 0.54
-        color: root.spec.c || "#3C3B6E"
+        color: typeof root.spec.c === "string" ? root.spec.c : "#3C3B6E"
 
         Rectangle {
           visible: !!root.spec.dot

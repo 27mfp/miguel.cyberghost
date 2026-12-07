@@ -295,15 +295,16 @@ Item {
       width: parent.width
       active: root.service.setupDone && root.activeSection === "settings"
       visible: active
-      sourceComponent: Component {
-        SettingsRoutingView {
-          width: settingsLoader.width
-          service: root.service
-          foreground: root.foreground
-          accent: root.accent
-          fontFamily: root.fontFamily
-          onBackRequested: root.activeSection = ""
-        }
+      source: Qt.resolvedUrl("SettingsRoutingView.qml")
+      onLoaded: {
+        const view = settingsLoader.item as SettingsRoutingView
+        if (!view) return
+        view.width = Qt.binding(function () { return settingsLoader.width })
+        view.service = Qt.binding(function () { return root.service })
+        view.foreground = Qt.binding(function () { return root.foreground })
+        view.accent = Qt.binding(function () { return root.accent })
+        view.fontFamily = Qt.binding(function () { return root.fontFamily })
+        view.backRequested.connect(function () { root.activeSection = "" })
       }
     }
 
