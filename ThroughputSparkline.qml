@@ -171,7 +171,10 @@ Item {
       Shape {
         id: sparkShape
         anchors.fill: parent
-        preferredRendererType: Shape.CurveRenderer
+        Component.onCompleted: {
+          if (typeof Shape.CurveRenderer === "number" && "preferredRendererType" in this)
+            this.preferredRendererType = Shape.CurveRenderer
+        }
 
         // RX translucent area fill
         ShapePath {

@@ -45,7 +45,10 @@ Item {
   Shape {
     id: ghostShape
     anchors.fill: parent
-    preferredRendererType: Shape.CurveRenderer
+    Component.onCompleted: {
+      if (typeof Shape.CurveRenderer === "number" && "preferredRendererType" in this)
+        this.preferredRendererType = Shape.CurveRenderer
+    }
     asynchronous: false
     transform: Scale {
       xScale: ghostShape.width / 100.0

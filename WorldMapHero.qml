@@ -110,7 +110,10 @@ Item {
       y: root.offsetY
       width: WorldMap.mapWidth
       height: WorldMap.mapHeight
-      preferredRendererType: Shape.CurveRenderer
+      Component.onCompleted: {
+        if (typeof Shape.CurveRenderer === "number" && "preferredRendererType" in this)
+          this.preferredRendererType = Shape.CurveRenderer
+      }
       transformOrigin: Item.TopLeft
       scale: root.mapScale
 

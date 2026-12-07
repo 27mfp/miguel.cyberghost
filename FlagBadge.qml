@@ -192,7 +192,10 @@ Item {
     Shape {
       anchors.fill: parent
       visible: root.spec.t === "uk"
-      preferredRendererType: Shape.CurveRenderer
+      Component.onCompleted: {
+        if (typeof Shape.CurveRenderer === "number" && "preferredRendererType" in this)
+          this.preferredRendererType = Shape.CurveRenderer
+      }
       transform: Scale { xScale: clipBox.width / 24.0; yScale: clipBox.height / 18.0 }
 
       ShapePath {
@@ -230,7 +233,10 @@ Item {
     Shape {
       anchors.fill: parent
       visible: root.spec.t === "tri"
-      preferredRendererType: Shape.CurveRenderer
+      Component.onCompleted: {
+        if (typeof Shape.CurveRenderer === "number" && "preferredRendererType" in this)
+          this.preferredRendererType = Shape.CurveRenderer
+      }
       transform: Scale { xScale: clipBox.width / 24.0; yScale: clipBox.height / 18.0 }
 
       ShapePath {
@@ -244,7 +250,10 @@ Item {
     Shape {
       anchors.fill: parent
       visible: root.spec.t === "diamond"
-      preferredRendererType: Shape.CurveRenderer
+      Component.onCompleted: {
+        if (typeof Shape.CurveRenderer === "number" && "preferredRendererType" in this)
+          this.preferredRendererType = Shape.CurveRenderer
+      }
       transform: Scale { xScale: clipBox.width / 24.0; yScale: clipBox.height / 18.0 }
 
       ShapePath {
@@ -258,7 +267,10 @@ Item {
     Shape {
       anchors.fill: parent
       visible: root.spec.t === "diag"
-      preferredRendererType: Shape.CurveRenderer
+      Component.onCompleted: {
+        if (typeof Shape.CurveRenderer === "number" && "preferredRendererType" in this)
+          this.preferredRendererType = Shape.CurveRenderer
+      }
       transform: Scale { xScale: clipBox.width / 24.0; yScale: clipBox.height / 18.0 }
 
       ShapePath {
