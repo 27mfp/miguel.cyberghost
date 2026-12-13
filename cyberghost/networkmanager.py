@@ -455,6 +455,14 @@ def _connect(
         raise RuntimeError("NetworkManager is not running. Omarchy's network stack is required.")
     if legacy_tunnel_active(ip_binary):
         raise LegacyTunnelError(LEGACY_TUNNEL_MESSAGE)
+    if nm_active_state() or nm_profile_exists():
+        # Tear the old tunnel down before choosing the next endpoint. Probes and
+        # key exchanges for the next server otherwise run inside the current
+        # tunnel, where they are refused, and a failed switch then strands the
+        # user on the old country.
+        problems = nm_remove_profile(ip_binary)
+        if problems:
+            raise RuntimeError("Cannot replace the existing CyberGhost connection: " + "; ".join(problems))
 
     account = load_account(config_path)
     token, secret = account["token"], account["secret"]
