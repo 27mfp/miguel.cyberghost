@@ -112,9 +112,9 @@ Item {
 
   readonly property string headerPillText: {
     if (!service) return "WG"
-    if (service.statusUnknown) return "Status unknown"
+    if (service.statusUnknown) return Translations.t("switch.unknown", uiLanguage)
     if (service.cancelling) return Translations.t("switch.cancelling", uiLanguage)
-    if (service.connecting) return "WG · Connecting…"
+    if (service.connecting) return "WG · " + Translations.t("switch.connecting", uiLanguage)
     if (service.disconnecting) return "WG · Stopping…"
     if (service.connected) return "WG · " + formatUptime(service.uptimeSec)
     return "WG · Standby"
@@ -396,6 +396,7 @@ Item {
       // 2. Hero Interactive World Map (142px)
       WorldMapHero {
         id: worldMap
+        uiLanguage: root.uiLanguage
         width: parent.width
         service: root.service
         foreground: root.foreground

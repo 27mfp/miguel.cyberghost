@@ -5,6 +5,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Countries.js" as Countries
+import "Translations.js" as Translations
 import "assets/WorldMapPaths.js" as WorldMap
 
 // Interactive vector world map hero rendered via Shape.CurveRenderer in 3 ShapePaths:
@@ -15,6 +16,7 @@ Item {
   id: root
 
   property var service: null
+  property string uiLanguage: "en"
   property color foreground: Commons.Color.foreground
   property color accent: Commons.Color.accent
   property string fontFamily: Style.font.family
@@ -60,14 +62,15 @@ Item {
   }
 
   readonly property string statusPillText: {
-    if (service && service.statusUnknown) return "Status unknown"
-    if (service && service.cancelling) return "Cancelling…"
+    if (service && service.statusUnknown) return Translations.t("switch.unknown", uiLanguage)
+    if (service && service.cancelling) return Translations.t("switch.cancelling", uiLanguage)
+    if (connecting) {
+      if (service.disconnecting) return "Disconnecting…"
+      return Translations.t("switch.connecting", uiLanguage) + " → " + service.country
+    }
     var city = (connected && service && service.publicCity && !service.hideDetails)
       ? service.publicCity
       : destNode.city
-    if (connecting) {
-      return service.disconnecting ? "Disconnecting…" : ("Connecting · " + city)
-    }
     if (!connected) {
       return city + " · Ready"
     }

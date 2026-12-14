@@ -329,6 +329,15 @@ TestCase {
     verify(!findChild(dash, "auditPillDns").verified)
   }
 
+  function test_switchShowsDestinationInsteadOfCurrentExit() {
+    vpn.connected = true
+    vpn.connecting = true
+    vpn.country = "DE"
+    const dash = createTemporaryObject(factory, this)
+    compare(findChild(dash, "mapStatusText").text, "Connecting… → DE")
+    vpn.country = "ES"
+  }
+
   function test_cancelIsKeyboardAccessibleDuringPreparation() {
     vpn.connecting = true
     const dash = createTemporaryObject(factory, this)

@@ -145,11 +145,16 @@ TestCase {
     compare(confirmed.op, "retry_switch")
     compare(confirmed.request, retry.id)
     verify(!svc.pendingSwitch && svc.busy)
+    svc.integrityAudit = {ok: true}
     svc._handleDaemonLine(JSON.stringify({type: "event", event: "committing", request: confirmed.id}))
+    compare(svc.integrityAudit, null)
     svc.cancelConnect()
     compare(parsedWrites(proc).pop().id, confirmed.id)
     svc._handleDaemonLine(JSON.stringify({type: "response", id: confirmed.id, ok: false, statusUnknown: true}))
     verify(svc.statusUnknown && !svc.pendingSwitch && !svc.busy && !svc.committing)
+    svc.connectTo("PT")
+    svc.hopIp()
+    compare(parsedWrites(proc).pop().id, confirmed.id)
   }
 
   function test_namedProfilesConfigureRoutingAndDns() {

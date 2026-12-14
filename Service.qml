@@ -387,6 +387,7 @@ Item {
       } else if (msg.event === "committing" && msg.request === _connectId) {
         committing = true
         cancelling = false
+        integrityAudit = null
       } else if (msg.event === "onboarding") {
         _applyOnboarding(msg.onboarding)
       } else if (msg.event === "status") {
@@ -452,7 +453,7 @@ Item {
       lastError = "Complete first-run setup before connecting."
       return
     }
-    if (busy) return
+    if (busy || statusUnknown) return
     var targetCode = code ? Countries.normalizeCountryCode(code) : country
     setCountry(targetCode)
     var options = opts || {}
