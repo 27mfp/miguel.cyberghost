@@ -8,3 +8,6 @@ Dropdown 1.0 SearchableDropdown.qml
 SearchableDropdown 1.0 SearchableDropdown.qml
 PanelActionButton 1.0 PanelActionButton.qml
 PanelSectionHeader 1.0 PanelSectionHeader.qml
+KeyboardPanel 1.0 KeyboardPanel.qml
+Panel 1.0 Panel.qml
+PanelKeyCatcher 1.0 PanelKeyCatcher.qml
