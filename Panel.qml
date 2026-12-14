@@ -121,6 +121,22 @@ Panel {
         clip: true
         QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
 
+        Connections {
+          target: viewport.Window.window
+          function onActiveFocusItemChanged() {
+            const item = viewport.Window.window.activeFocusItem
+            if (!item || !viewport.interactive) return
+            let ancestor = item
+            while (ancestor && ancestor !== dash) ancestor = ancestor.parent
+            if (!ancestor) return
+            const top = item.mapToItem(dash, 0, 0).y
+            const bottom = top + item.height
+            if (top < viewport.contentY) viewport.contentY = Math.max(0, top - Style.space(8))
+            else if (bottom > viewport.contentY + viewport.height)
+              viewport.contentY = Math.min(viewport.contentHeight - viewport.height, bottom - viewport.height + Style.space(8))
+          }
+        }
+
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
           if (dash.popupOpen) return

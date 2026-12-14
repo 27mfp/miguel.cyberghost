@@ -105,8 +105,15 @@ Plugin.Panel {
       return preview.focusControl(preview.find(name))
     }
     function scenario(name: string): void {
-      if (preview.visualContent) preview.visualContent.dashboard.goTo("")
-      sample.connecting = name === "connecting"
+      if (preview.visualContent) {
+        preview.visualContent.dashboard.goTo(name === "settings" ? "settings" : "")
+        preview.visualContent.scroll.contentY = 0
+      }
+      sample.pendingSwitch = null
+      sample.globalDns = ["global", "narrow-global", "settings"].indexOf(name) >= 0
+      sample.cancelling = name === "cancelling"
+      sample.committing = name === "committing"
+      sample.connecting = name === "connecting" || sample.cancelling || sample.committing
       sample.disconnecting = false
       sample.busy = sample.connecting
       sample.statusUnknown = name === "unknown"
@@ -114,7 +121,7 @@ Plugin.Panel {
       sample.actionStatus = ""
       sample.lastError = name === "error" ? "Could not reach the VPN server. Your connection was not changed." : ""
       sample.serverList = name === "relink" ? "probe" : "live"
-      sample.hideDetails = false
+      sample.hideDetails = name === "private"
       sample.setCountry("PT")
       sample.rxRate = name === "sampling" ? -1 : 505036.8
       sample.txRate = name === "sampling" ? -1 : 18124.8
@@ -129,8 +136,8 @@ Plugin.Panel {
       sample.readyCli = name !== "missing-cli"
       sample.cliConfigured = sample.readyCli
       sample.tunnelStale = name === "stale"
-      sample.connected = name === "connected" || name === "stale" || name === "sampling"
-      preview.preferredContentWidth = name === "narrow" ? 280 : 380
+      sample.connected = sample.globalDns || ["connected", "stale", "sampling", "private", "settings", "cancelling", "committing"].indexOf(name) >= 0
+      preview.preferredContentWidth = name.indexOf("narrow") === 0 ? 320 : 420
       preview.maximumContentHeight = name === "short-setup" ? 260 : 620
       var setup = name === "setup" || name === "short-setup"
       sample.setupCardState = setup ? "first-run" : "ready"
@@ -138,9 +145,11 @@ Plugin.Panel {
       sample.readyCreds = !setup
       // "switch": connected to Portugal while Spain is selected.
       sample.activeCountry = sample.connected || name === "switch" ? "PT" : ""
-      if (name === "switch") {
+      if (["switch", "retry", "rejected", "narrow-rejected"].indexOf(name) >= 0) {
         sample.connected = true
-        sample.setCountry("ES")
+        sample.activeCountry = "PT"
+        sample.setCountry(name === "switch" ? "ES" : "NL")
+        if (name !== "switch") sample.pendingSwitch = {country: "NL", rejected: name !== "retry"}
       }
     }
   }
@@ -155,6 +164,21 @@ Plugin.Panel {
     property int recheckCalls: 0
     property bool connected: false
     property bool connecting: false
+    property bool cancelling: false
+    property bool committing: false
+    property bool globalDns: false
+    property var pendingSwitch: null
+    property bool ipConsentRequired: false
+    function cancelConnect() {
+      connecting = false
+      cancelling = false
+      busy = false
+    }
+    function confirmSwitch() {
+      if (!pendingSwitch) return
+      connectTo(pendingSwitch.country)
+      pendingSwitch = null
+    }
     property bool disconnecting: false
     readonly property bool active: connected || connecting
     property bool busy: false
@@ -223,14 +247,14 @@ Plugin.Panel {
     property string streamingService: "Netflix"
     property string streamingError: ""
     property bool hideDetails: false
-    property string publicIp: connected ? "185.220.101.42" : "198.51.100.42"
+    property string publicIp: connected ? "192.0.2.42" : ""
     property bool fetchingIp: false
-    property string publicCity: connected ? "Madrid" : "New York"
-    property string publicCountry: connected ? "ES" : "US"
-    property string publicOrg: connected ? "M247 Europe SRL" : "Verizon Business"
+    property string publicCity: activeCountry === "ES" ? "Madrid" : activeCountry === "NL" ? "Amsterdam" : "Lisbon"
+    property string publicCountry: activeCountry || "PT"
+    property string publicOrg: connected ? "Example Network" : ""
     property string transferText: "↓ 12 MiB · ↑ 3 MiB"
-    property string endpoint: "185.220.101.42:1337"
-    property string activeServer: "madrid-s402-i14"
+    property string endpoint: "192.0.2.42:1337"
+    property string activeServer: activeCountry === "ES" ? "madrid-s402-i14" : activeCountry === "NL" ? "amsterdam-s401-i12" : "lisbon-s405-i19"
     property string homeCountry: "US"
     property int activeServerLoad: 24
     property int uptimeSec: 8040
@@ -250,11 +274,7 @@ Plugin.Panel {
     property var rxHistory: [1200000, 2600000, 4820000, 3650000, 5054136]
     property var txHistory: [90000, 180000, 220000, 155000, 188416]
     property var countryRtts: ({ "ES": { rtt_ms: 18 }, "PT": { rtt_ms: 12 }, "NL": { rtt_ms: 34 }, "CH": { rtt_ms: 29 }, "RO": { rtt_ms: 46 } })
-    property var integrityAudit: connected ? ({ ok: true, route: { ok: true }, ipv6: { ok: true }, dns: { ok: true }, exit: { ok: true, country: "ES" } }) : null
-    onActiveCountryChanged: {
-      publicCountry = activeCountry || "PT"
-      publicCity = activeCountry === "ES" ? "Madrid" : "Lisbon"
-    }
+    property var integrityAudit: connected ? ({ ok: true, route: { ok: true }, ipv6: { ok: true }, dns: { ok: true, mode: globalDns ? "global" : "link" }, exit: { ok: true, country: activeCountry } }) : null
     function setCountry(code) {
       var c = Countries.countryByCode(code)
       country = c.code
@@ -286,6 +306,7 @@ Plugin.Panel {
       hideDetails = value
     }
     function toggle() {
+      if (connecting) { cancelConnect(); return }
       if (busy || statusUnknown)
         return
       lastBackend = "networkmanager"

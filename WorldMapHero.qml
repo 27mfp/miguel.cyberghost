@@ -25,7 +25,7 @@ Item {
   implicitHeight: Style.space(142)
   height: implicitHeight
 
-  readonly property bool connected: !!(service && service.connected)
+  readonly property bool connected: !!(service && service.connected && !service.statusUnknown)
   readonly property bool connecting: !!(service && (service.connecting || service.disconnecting))
   readonly property string activeCode: connected && service.activeCountry ? service.activeCountry : (service ? service.country : "PT")
   readonly property string originCode: (service && service.homeCountry) ? service.homeCountry : "PT"
@@ -53,13 +53,15 @@ Item {
   readonly property real origViewY: mapToViewY(origNode.y)
 
   readonly property string activeServerShort: {
-    if (!service || !service.activeServer) return ""
+    if (!service || service.hideDetails || !service.activeServer) return ""
     var m = String(service.activeServer).match(/-s\d+-i(\d+)$/)
     var rack = m ? "#" + Number(m[1]) : ""
     return activeCode + rack
   }
 
   readonly property string statusPillText: {
+    if (service && service.statusUnknown) return "Status unknown"
+    if (service && service.cancelling) return "Cancelling…"
     var city = (connected && service && service.publicCity && !service.hideDetails)
       ? service.publicCity
       : destNode.city
@@ -298,6 +300,7 @@ Item {
         }
 
         Text {
+          objectName: "mapStatusText"
           text: root.statusPillText
           textFormat: Text.PlainText
           color: root.foreground

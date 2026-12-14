@@ -10,7 +10,7 @@ Item {
   property real fontSize: 14
   property real iconSize: 16
   property bool leftAlign: false
-  property bool focusable: true
+  property bool focusable: false
   property bool bordered: false
   property bool selected: false
   property bool hasCursor: false

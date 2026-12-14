@@ -59,6 +59,7 @@ Rectangle {
     Button {
       id: recheckBtn
       objectName: "statusRecheck"
+      focusable: true
       visible: root.isRecoverable && !root.isDismissable
       enabled: !(root.service && root.service.busy)
       anchors.verticalCenter: parent.verticalCenter
@@ -74,6 +75,7 @@ Rectangle {
     Button {
       id: dismissBtn
       objectName: "dismissNotice"
+      focusable: true
       visible: root.isDismissable
       anchors.verticalCenter: parent.verticalCenter
       text: "Dismiss"
