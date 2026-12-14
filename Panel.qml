@@ -33,7 +33,7 @@ Panel {
     if (!cyberghost || !cyberghost.setupDone)
       return false
     const key = (event.text || "").toLowerCase()
-    if (key === "t" && !cyberghost.busy && !cyberghost.statusUnknown) {
+    if (key === "t" && (cyberghost.connecting || (!cyberghost.busy && !cyberghost.statusUnknown))) {
       cyberghost.toggle()
       return true
     }

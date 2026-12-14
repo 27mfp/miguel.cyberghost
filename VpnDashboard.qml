@@ -112,6 +112,7 @@ Item {
 
   readonly property string headerPillText: {
     if (!service) return "WG"
+    if (service.cancelling) return Translations.t("switch.cancelling", uiLanguage)
     if (service.connecting) return "WG · Connecting…"
     if (service.disconnecting) return "WG · Stopping…"
     if (service.connected) return "WG · " + formatUptime(service.uptimeSec)
@@ -287,7 +288,7 @@ Item {
 
           MouseArea {
             anchors.fill: parent
-            enabled: !root.service.busy
+            enabled: !root.service.busy || (root.service.connecting && !root.service.cancelling && !root.service.committing)
             cursorShape: Qt.PointingHandCursor
             onClicked: root.toggleRequested()
           }
@@ -303,6 +304,50 @@ Item {
       foreground: root.foreground
       accent: root.accent
       fontFamily: root.fontFamily
+    }
+
+    Button {
+      objectName: "cancelConnection"
+      visible: !!(root.service && root.service.connecting && !root.service.cancelling && !root.service.committing)
+      text: Translations.t("switch.cancel", root.uiLanguage)
+      fontFamily: root.fontFamily
+      foreground: root.foreground
+      onClicked: root.service.cancelConnect()
+    }
+
+    Column {
+      id: switchNotice
+      objectName: "switchNotice"
+      visible: !!(root.service && root.service.pendingSwitch && root.service.connected && !root.service.busy && !root.service.statusUnknown)
+      width: parent.width
+      spacing: Style.space(6)
+      Text {
+        width: parent.width
+        text: root.service && root.service.pendingSwitch ? Translations.t("switch.warning", root.uiLanguage, root.service.pendingSwitch.country) : ""
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+      }
+      Flow {
+        width: parent.width
+        spacing: Style.space(6)
+        Button {
+          objectName: "keepVpn"
+          text: Translations.t("switch.keep", root.uiLanguage)
+          fontFamily: root.fontFamily
+          foreground: root.foreground
+          onClicked: root.service.pendingSwitch = null
+        }
+        Button {
+          objectName: "retrySwitch"
+          text: Translations.t("switch.retry", root.uiLanguage)
+          fontFamily: root.fontFamily
+          foreground: root.foreground
+          onClicked: root.service.confirmSwitch()
+        }
+      }
     }
 
     // ---- Status / Error Notice (only when needed) --------------------------

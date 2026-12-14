@@ -227,7 +227,7 @@ def test_expired_budget_never_activates():
 # ---- connect / disconnect ----------------------------------------------
 
 
-def native_connect(nm, addkey_overrides=None):
+def native_connect(nm, addkey_overrides=None, **options):
     addkey = {
         "status": "OK",
         "server_key": SAMPLE_PUB,
@@ -253,7 +253,7 @@ def native_connect(nm, addkey_overrides=None):
             with mock.patch.object(runner, "get_servers_for_country", return_value=[]):
                 with redirect_stdout(io.StringIO()):
                     try:
-                        return with_nm(nm, runner.connect, "PT", server="lisbon-s405-i19")
+                        return with_nm(nm, runner.connect, "PT", server="lisbon-s405-i19", **options)
                     finally:
                         # Records whether CyberGhost was contacted before a refusal.
                         native_connect.seen = (credentials.called, exchange.called)
@@ -273,6 +273,38 @@ def test_connect_replaces_our_previous_session_first():
     native_connect(nm)
     first_add = next(i for i, call in enumerate(nm.calls) if call[:2] == ["connection", "add"])
     assert ["connection", "down", "uuid", UUID] in nm.calls[:first_add]
+
+
+def test_cancel_before_commit_preserves_current_tunnel():
+    nm = FakeNetworkManager()
+    nm.profile, nm.state, nm.link = True, "activated", True
+
+    def cancel(stage="preparing"):
+        if stage == "commit":
+            raise RuntimeError("Connection cancelled")
+
+    with pytest.raises(RuntimeError, match="Connection cancelled"):
+        native_connect(nm, _checkpoint=cancel)
+    assert nm.link and nm.state == "activated"
+    assert ["connection", "down", "uuid", UUID] not in nm.calls
+
+
+def test_confirmed_retry_validates_before_removing_and_removes_only_once():
+    nm = FakeNetworkManager()
+    nm.profile, nm.state, nm.link = True, "activated", True
+    with pytest.raises(ValueError):
+        native_connect(nm, _interrupt=True, dns_preset="custom", custom_dns=["invalid"])
+    assert nm.state == "activated"
+    with mock.patch.object(runner, "select_native_candidates", return_value=("PT", ["lisbon-s405-i19"])) as select:
+
+        def after_teardown(*args, **kwargs):
+            assert not nm.link
+            return select.return_value
+
+        select.side_effect = after_teardown
+        native_connect(nm, _interrupt=True)
+    assert nm.calls.count(["connection", "down", "uuid", UUID]) == 1
+    assert nm.state == "activated"
 
 
 def test_connect_refuses_as_root():

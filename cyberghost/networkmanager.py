@@ -33,10 +33,12 @@ from .http_pool import HttpError, InterfaceBindError, default_pool, probe_interf
 from .server_selection import exchange_wireguard_key, select_native_candidates
 from .system import OperationCancelled, clean_command_error, invoking_user, run_bounded, system_binary
 from .validation import (
+    validate_country_code,
     validate_dns_servers,
     validate_endpoint_host,
     validate_ip,
     validate_port,
+    validate_server_selector,
     validate_wireguard_key,
 )
 from .wireguard import generate_wireguard_keys
@@ -393,10 +395,16 @@ def connect(
     dns_preset="cyberghost",
     custom_dns=None,
     persist=False,
+    _interrupt=False,
+    _checkpoint=None,
 ):
     """Roll back cancellation through the entire connection publication boundary."""
     replacement = {"started": False}
     extra_kwargs = {}
+    if _interrupt:
+        extra_kwargs["_interrupt"] = True
+    if _checkpoint:
+        extra_kwargs["_checkpoint"] = _checkpoint
     if nospy_only:
         extra_kwargs["nospy_only"] = nospy_only
     if exclude_servers:
@@ -442,6 +450,8 @@ def _connect(
     dns_preset="cyberghost",
     custom_dns=None,
     persist=False,
+    _interrupt=False,
+    _checkpoint=None,
 ):
     """Negotiate a CyberGhost peer and activate it as an NM WireGuard connection."""
     if os.geteuid() == 0:
@@ -459,6 +469,27 @@ def _connect(
     account = load_account(config_path)
     token, secret = account["token"], account["secret"]
     priv_key, pub_key = generate_wireguard_keys()
+
+    def remove_current():
+        replacement["started"] = True
+        problems = nm_remove_profile(ip_binary)
+        if problems:
+            raise RuntimeError("Cannot replace the existing CyberGhost connection: " + "; ".join(problems))
+
+    if _interrupt:
+        validate_country_code(country_code)
+        if server:
+            validate_server_selector(server)
+        validate_split_cidrs(custom_cidrs)
+        resolve_dns_servers({}, dns_preset, custom_dns)
+        if nm_active_state() != "activated":
+            raise RuntimeError("The active VPN changed. Check its status before retrying.")
+        if _checkpoint:
+            _checkpoint("removing")
+        remove_current()
+    if _checkpoint:
+        _checkpoint("removed" if _interrupt else "preparing")
+    checkpoints = {"checkpoint": _checkpoint} if _checkpoint else {}
     cc, candidates = select_native_candidates(
         country_code,
         server_type,
@@ -467,8 +498,13 @@ def _connect(
         session=account,
         nospy_only=nospy_only,
         exclude_servers=exclude_servers,
+        **checkpoints,
     )
-    addkey_data, connected_host = exchange_wireguard_key(candidates, pub_key, token, secret, cc, deadline)
+    if _checkpoint:
+        _checkpoint()
+    addkey_data, connected_host = exchange_wireguard_key(
+        candidates, pub_key, token, secret, cc, deadline, **checkpoints
+    )
 
     dns_servers = resolve_dns_servers(addkey_data, dns_preset=dns_preset, custom_dns=custom_dns)
     server_ip = validate_endpoint_host(addkey_data.get("server_ip") or connected_host)
@@ -488,10 +524,10 @@ def _connect(
         persist=persist,
     )
 
-    replacement["started"] = True
-    problems = nm_remove_profile(ip_binary)
-    if problems:
-        raise RuntimeError("Cannot replace the existing CyberGhost connection: " + "; ".join(problems))
+    if _checkpoint:
+        _checkpoint("commit")
+    if not _interrupt:
+        remove_current()
     nm_activate(profile_args, priv_key, ip_binary, deadline, persist=persist)
 
     print("VPN connection established.")

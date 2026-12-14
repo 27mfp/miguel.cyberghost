@@ -56,7 +56,7 @@ from cyberghost.server_data import (  # noqa: E402
     live_server_inventory,
     session_usable,
 )
-from cyberghost.server_selection import probe_favorite_countries  # noqa: E402
+from cyberghost.server_selection import EndpointUnavailable, probe_favorite_countries  # noqa: E402
 from cyberghost.system import clean_command_error, lifecycle_lock  # noqa: E402
 from cyberghost.validation import validate_country_code  # noqa: E402
 
@@ -104,6 +104,10 @@ class CyberGhostDaemon:
         self._connected_at: float = 0.0
         self._expect_disconnect: bool = False
         self._session_gen: int = 0
+        self._connect_request: Any = None
+        self._cancel_requested = False
+        self._committing = False
+        self._switch_offer: dict[str, Any] | None = None
         self._cached_ip_info: dict[str, Any] | None = None
         self._last_audit: dict[str, Any] | None = None
         self._last_ssid: str = ""
@@ -287,6 +291,7 @@ class CyberGhostDaemon:
     def _invalidate_session_locked(self) -> int:
         """Advance the session generation and clear cached IP/audit state (caller holds _state_lock)."""
         self._session_gen += 1
+        self._switch_offer = None
         self._cached_ip_info = None
         self._last_audit = None
         return self._session_gen
@@ -383,6 +388,8 @@ class CyberGhostDaemon:
             panel_open = bool(raw_cmd.get("panelOpen", False))
             with self._state_lock:
                 self._panel_open = panel_open
+                if not panel_open:
+                    self._switch_offer = None
             self._telemetry_wake.set()
             self._reply(req_id, True, panelOpen=panel_open)
             return True
@@ -572,9 +579,56 @@ class CyberGhostDaemon:
             threading.Thread(target=run_probe, daemon=True).start()
             return True
 
-        if op == "connect":
+        if op == "cancel_connect":
+            with self._state_lock:
+                accepted = (
+                    self._connect_request is not None
+                    and raw_cmd.get("request") == self._connect_request
+                    and not self._committing
+                )
+                if accepted:
+                    self._cancel_requested = True
+            self._reply(req_id, accepted, action=op)
+            return True
+
+        if op in ("connect", "retry_switch"):
+            if req_id is None:
+                self._reply(req_id, False, error="A connection request ID is required.")
+                return True
+            interrupt = op == "retry_switch"
+            with self._state_lock:
+                offer = self._switch_offer
+                if self._connect_request is not None:
+                    self._reply(req_id, False, error="A connection is already in progress.")
+                    return True
+                if interrupt:
+                    if not offer or offer.get("id") != raw_cmd.get("request") or not self._connected:
+                        self._reply(req_id, False, error="The VPN session changed. Try again.")
+                        return True
+                    raw_cmd = offer
+                self._switch_offer = None
+                self._connect_request = req_id
+                self._cancel_requested = False
+                self._committing = False
+                start_gen = self._session_gen
+
+            def checkpoint(stage="preparing"):
+                if stage == "removed":
+                    self._reconcile_status(trigger="switch_interrupted")
+                with self._state_lock:
+                    if self._cancel_requested:
+                        raise RuntimeError("Connection cancelled.")
+                    if stage == "removing" and self._session_gen != start_gen:
+                        raise RuntimeError("The VPN session changed. Try again.")
+                    if stage == "commit":
+                        self._committing = True
+                    if stage in ("removing", "commit"):
+                        self._expect_disconnect = True
+                if stage == "commit":
+                    self._event("committing", request=req_id)
 
             def run_connect():
+                nonlocal start_gen
                 try:
                     country = str(raw_cmd.get("country") or "PT")
                     city = raw_cmd.get("city") or None
@@ -590,17 +644,19 @@ class CyberGhostDaemon:
                     persist = bool(raw_cmd.get("persist", False))
 
                     with self._state_lock:
+                        if interrupt and start_gen != self._session_gen:
+                            raise RuntimeError("The VPN session changed. Try again.")
                         exclude = [self._active_server] if (rotate and self._active_server) else None
-                        self._expect_disconnect = True
-
-                    with self._state_lock:
                         start_gen = self._invalidate_session_locked()
                     self._emit_ip_cleared(start_gen)
 
                     with lifecycle_lock():
                         with contextlib.redirect_stdout(io.StringIO()):
+                            checkpoint()
                             res = connect(
                                 country_code=country,
+                                _interrupt=interrupt,
+                                _checkpoint=checkpoint,
                                 server_type="traffic",
                                 city=city,
                                 server=None if rotate else server,
@@ -616,6 +672,7 @@ class CyberGhostDaemon:
                             )
 
                     with self._state_lock:
+                        self._connect_request = None
                         self._connected = True
                         self._expect_disconnect = False
                         self._active_country = res.get("country", country)
@@ -627,18 +684,36 @@ class CyberGhostDaemon:
                     self._telemetry_wake.set()
                     self._emit_ip_cleared(gen)
                     self._reply(req_id, True, action="connect", **res)
-                    self._reconcile_status(trigger="connect")
-                    self._run_local_audit(gen, active_country)
                 except Exception as exc:
+                    try:
+                        status = self._reconcile_status(trigger="connect_failed")
+                    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                        status = {}
                     with self._state_lock:
+                        self._connect_request = None
                         self._expect_disconnect = False
+                        code = getattr(exc, "code", "")
+                        if self._cancel_requested:
+                            code = "cancelled"
+                        elif (
+                            isinstance(exc, EndpointUnavailable)
+                            and not interrupt
+                            and status.get("state") == "activated"
+                            and self._session_gen == start_gen
+                        ):
+                            self._switch_offer = raw_cmd.copy()
+                            code = "switch_confirmation"
                     self._reply(
                         req_id,
                         False,
                         action="connect",
                         error=clean_command_error(exc),
-                        code=getattr(exc, "code", ""),
+                        code=code,
+                        statusUnknown=not status,
                     )
+                    return
+                self._reconcile_status(trigger="connect")
+                self._run_local_audit(gen, active_country)
 
             threading.Thread(target=run_connect, daemon=True).start()
             return True

@@ -28,6 +28,10 @@ from .validation import validate_country_code, validate_endpoint_host, validate_
 from .vendor import get_servers_for_country
 
 
+class EndpointUnavailable(RuntimeError):
+    """No reachable endpoint during preparation, before profile replacement."""
+
+
 def _slug(name):
     return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
@@ -40,6 +44,7 @@ def select_native_candidates(
     session=None,
     nospy_only=False,
     exclude_servers=None,
+    checkpoint=None,
 ):
     """Select validated, bounded native WireGuard endpoint candidates.
 
@@ -85,15 +90,17 @@ def select_native_candidates(
         candidates = _filter_list(live_servers)
     else:
         reachable = []
+        if checkpoint:
+            checkpoint()
+        probe_options = {"checkpoint": checkpoint} if checkpoint else {}
         known = known_servers(cc)
         if known == []:
             raise RuntimeError(f"CyberGhost lists no WireGuard servers for {cc}. Choose another country.")
         if known:
             known_filtered = _filter_list(known)
             if known_filtered:
-                reachable = reachable_endpoints(
-                    [f"{name}.cg-dialup.net" for name in probe_sample(known_filtered, nospy_only=nospy_only)]
-                )
+                sample = probe_sample(known_filtered, nospy_only=nospy_only)
+                reachable = reachable_endpoints([f"{name}.cg-dialup.net" for name in sample], **probe_options)
         if not reachable:
             prefix = f"nospy{city_slug}" if nospy_only else city_slug
             pool = [
@@ -106,9 +113,9 @@ def select_native_candidates(
                 pool = [
                     f"{city_slug}-s{rack}-i{idx}.cg-dialup.net" for rack in DIALUP_RACKS for idx in DIALUP_INSTANCES
                 ]
-            reachable = reachable_endpoints(pool)
+            reachable = reachable_endpoints(pool, **probe_options)
         if not reachable:
-            raise RuntimeError(f"No reachable CyberGhost servers found for {cc}. Try another country.")
+            raise EndpointUnavailable(f"No reachable CyberGhost servers found for {cc}. Try another country.")
         candidates = [host[: -len(".cg-dialup.net")] for host in reachable]
 
     unique: list[str] = []
@@ -142,7 +149,9 @@ def _probe_worker(host, output):
         output.close()
 
 
-def reachable_endpoints_with_rtt(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS):
+def reachable_endpoints_with_rtt(
+    hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS, *, checkpoint=None
+):
     """Probe DNS/TCP in killable workers within a total deadline. Returns [(host, rtt_ms), ...]."""
     if not hosts or budget <= 0:
         return []
@@ -179,6 +188,9 @@ def reachable_endpoints_with_rtt(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, gr
             remaining = limit - time.monotonic()
             if remaining <= 0:
                 break
+            if checkpoint:
+                checkpoint()
+                remaining = min(remaining, 0.1)
             for waited in multiprocessing.connection.wait(pending, timeout=remaining):
                 reader = cast("Any", waited)
                 process = pending.pop(reader)
@@ -210,9 +222,12 @@ def reachable_endpoints_with_rtt(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, gr
     return sorted(answered, key=lambda item: item[1])
 
 
-def reachable_endpoints(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS):
+def reachable_endpoints(
+    hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS, *, checkpoint=None
+):
     """Probe DNS/TCP and return reachable hostnames fastest-first."""
-    return [host for host, _ in reachable_endpoints_with_rtt(hosts, budget=budget, grace=grace)]
+    results = reachable_endpoints_with_rtt(hosts, budget=budget, grace=grace, checkpoint=checkpoint)
+    return [host for host, _ in results]
 
 
 def probe_favorite_countries(country_codes, budget=2.2):
@@ -334,7 +349,7 @@ def _try_addkey(host, pub_key, token, secret, deadline):
         return None, None, clean_command_error(api_err, "CyberGhost API request failed")[:256], False
 
 
-def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, deadline):
+def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, deadline, *, checkpoint=None):
     """Perform bounded hedged 2-way key exchange against the selected endpoint candidates.
 
     Candidate 0 starts immediately; if it has not answered within 250 ms and a
@@ -382,6 +397,8 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
                             last_error_msg = err
 
     for host in cand_list[start_idx:]:
+        if checkpoint:
+            checkpoint()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             last_error_msg = "WireGuard connection attempt timed out"
@@ -402,5 +419,6 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
             err += f" ({last_error_msg})"
         if last_error_msg and re.search(r"TLS|certificate|hostname|SSL", last_error_msg, re.I):
             err += " Check your system clock, CA certificates and network, then retry or refresh with Link account."
-        raise RuntimeError(err)
+            raise RuntimeError(err)
+        raise EndpointUnavailable(err)
     return addkey_data, connected_host

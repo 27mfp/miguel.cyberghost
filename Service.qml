@@ -40,6 +40,10 @@ Item {
   property bool statusUnknown: false
   property bool connected: false
   property bool connecting: false
+  property bool cancelling: false
+  property bool committing: false
+  property var pendingSwitch: null
+  property int _connectId: -1
   property bool disconnecting: false
   readonly property bool active: connected || connecting
   property bool busy: false
@@ -196,6 +200,7 @@ Item {
     var next = !!open
     if (panelOpen === next) return
     panelOpen = next
+    if (!next) pendingSwitch = null
     _sendDaemon("set_ui_state", { panelOpen: next })
     if (next) {
       probeFavorites()
@@ -205,6 +210,7 @@ Item {
 
   function setCountry(code) {
     var c = Countries.countryByCode(code)
+    pendingSwitch = null
     country = c.code
     countryName = c.name
     countryFlag = c.flag
@@ -311,6 +317,7 @@ Item {
     if (!st) return
     statusUnknown = false
     var wasConnected = connected
+    if (!st.connected || st.backend === "legacy" || (st.generation !== undefined && st.generation !== _sessionGen)) pendingSwitch = null
     connected = !!st.connected
     legacyTunnel = st.backend === "legacy"
     lastBackend = st.backend || "networkmanager"
@@ -377,6 +384,9 @@ Item {
       if (msg.event === "ready") {
         daemonReady = true
         _sendDaemon("set_ui_state", { panelOpen: panelOpen })
+      } else if (msg.event === "committing" && msg.request === _connectId) {
+        committing = true
+        cancelling = false
       } else if (msg.event === "onboarding") {
         _applyOnboarding(msg.onboarding)
       } else if (msg.event === "status") {
@@ -446,13 +456,7 @@ Item {
     var targetCode = code ? Countries.normalizeCountryCode(code) : country
     setCountry(targetCode)
     var options = opts || {}
-    busy = true
-    connecting = true
-    disconnecting = false
-    lastError = ""
-    dropGuardVisible = false
-
-    _sendDaemon("connect", {
+    _startConnect(targetCode, "connect", {
       country: targetCode,
       city: options.city || cityFilter || "",
       server: options.server || (serverSelection !== "fastest" ? serverSelection : ""),
@@ -465,10 +469,39 @@ Item {
       dnsPreset: dnsPreset,
       customDns: customDns,
       persist: persistConnection
-    }, function(res) {
+    })
+  }
+
+  function confirmSwitch() {
+    const offer = pendingSwitch
+    if (!offer || !connected || statusUnknown || legacyTunnel || busy) return
+    _startConnect(offer.country, "retry_switch", { request: offer.request })
+  }
+
+  function _startConnect(targetCode, op, params) {
+    pendingSwitch = null
+    busy = true
+    connecting = true
+    disconnecting = false
+    lastError = ""
+    dropGuardVisible = false
+    _connectId = _sendDaemon(op, params, function(res) {
+      if (res.id !== _connectId) return
+      _connectId = -1
+      committing = false
+      cancelling = false
       busy = false
       connecting = false
       if (!res.ok) {
+        if (res.statusUnknown) statusUnknown = true
+        if (res.code === "cancelled") {
+          if (op === "retry_switch" && !connected) lastError = "Switch cancelled. The VPN is disconnected."
+          return
+        }
+        if (res.code === "switch_confirmation" && connected && !statusUnknown && !legacyTunnel && country === targetCode) {
+          pendingSwitch = { request: res.id, country: targetCode }
+          return
+        }
         lastError = res.error || "Connection failed"
       } else {
         activeCountry = res.country || targetCode
@@ -476,10 +509,33 @@ Item {
         lastError = ""
       }
     })
+    if (_connectId < 0) _connectLost()
+  }
+
+  function _connectLost() {
+    delete _pendingReqs[_connectId]
+    _connectId = -1
+    busy = false
+    connecting = false
+    cancelling = false
+    committing = false
+    statusUnknown = true
+    lastError = "VPN service unavailable. Recheck the connection."
+  }
+
+  function cancelConnect() {
+    if (!connecting || committing || cancelling || _connectId < 0) return
+    cancelling = true
+    const id = _connectId
+    if (_sendDaemon("cancel_connect", { request: id }, function(res) {
+      if (id === _connectId && !res.ok) cancelling = false
+    }) < 0) _connectLost()
   }
 
   function disconnect() {
+    if (connecting) { cancelConnect(); return }
     if (busy) return
+    pendingSwitch = null
     busy = true
     disconnecting = true
     connecting = false
@@ -493,6 +549,7 @@ Item {
   }
 
   function toggle() {
+    if (connecting) { cancelConnect(); return }
     if (busy || statusUnknown) return
     if (connected) disconnect()
     else connectTo(country)
@@ -601,6 +658,8 @@ Item {
     }
     onExited: function() {
       root.daemonReady = false
+      root.pendingSwitch = null
+      if (root.connecting) root._connectLost()
       if (!root._shuttingDown) restartTimer.restart()
     }
   }

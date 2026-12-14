@@ -22,6 +22,10 @@ TestCase {
     property string nmPermission: "yes"
     property bool connected: false
     property bool connecting: false
+    property bool cancelling: false
+    property bool committing: false
+    property var pendingSwitch: null
+    function confirmSwitch() { lastConnectCountry = pendingSwitch.country; pendingSwitch = null }
     property bool disconnecting: false
     property bool busy: false
     property bool regBusy: false
@@ -274,6 +278,19 @@ TestCase {
     vpn.ipConsentRequired = true
     compare(findChild(dash, "summaryCompactIp").text, "Check off-VPN?")
     verify(findChild(dash, "confirmOffTunnelIpBtn").visible)
+  }
+
+  function test_switchNeedsExplicitConfirmation() {
+    vpn.connected = true
+    vpn.pendingSwitch = {country: "PT", request: 12}
+    var dash = createTemporaryObject(factory, this)
+    verify(findChild(dash, "switchNotice").visible)
+    findChild(dash, "keepVpn").clicked()
+    verify(!findChild(dash, "switchNotice").visible)
+    compare(vpn.lastConnectCountry, "")
+    vpn.pendingSwitch = {country: "NL", request: 13}
+    findChild(dash, "retrySwitch").clicked()
+    compare(vpn.lastConnectCountry, "NL")
   }
 
   function test_settingsSubViewNavigation() {
