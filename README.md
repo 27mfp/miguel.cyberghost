@@ -1,0 +1,1 @@
+Visual evidence screenshots for pull requests (orphan branch managed by gh-pr-img).
