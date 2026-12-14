@@ -28,6 +28,14 @@ from .validation import validate_country_code, validate_endpoint_host, validate_
 from .vendor import get_servers_for_country
 
 
+class KeyExchangeRejected(RuntimeError):
+    """The provider returned 401/403 for addKey, not necessarily for account login."""
+
+
+class EndpointUnavailable(RuntimeError):
+    """No reachable endpoint during preparation, before profile replacement."""
+
+
 def _slug(name):
     return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
@@ -40,6 +48,8 @@ def select_native_candidates(
     session=None,
     nospy_only=False,
     exclude_servers=None,
+    checkpoint=None,
+    switching=False,
 ):
     """Select validated, bounded native WireGuard endpoint candidates.
 
@@ -49,7 +59,16 @@ def select_native_candidates(
     cc = validate_country_code(country_code)
     selected_server = validate_server_selector(server) if server else None
     excluded = {str(item).strip().lower().removesuffix(".cg-dialup.net") for item in (exclude_servers or ()) if item}
-    cli_servers = [] if city or selected_server or nospy_only else get_servers_for_country(cc, server_type)
+    probe_options = {"checkpoint": checkpoint} if checkpoint else {}
+    cli_servers = []
+    if not (city or selected_server or nospy_only):
+        # The optional CLI often stalls inside a tunnel. Keep cold-start discovery unchanged.
+        if switching:
+            cli_servers = get_servers_for_country(cc, server_type, timeout=1, **probe_options)
+        else:
+            cli_servers = get_servers_for_country(cc, server_type, **probe_options)
+        if checkpoint:
+            checkpoint()
     live_servers = None if selected_server or cli_servers else live_server_inventory(cc, session)
 
     if city:
@@ -85,15 +104,16 @@ def select_native_candidates(
         candidates = _filter_list(live_servers)
     else:
         reachable = []
+        if checkpoint:
+            checkpoint()
         known = known_servers(cc)
         if known == []:
             raise RuntimeError(f"CyberGhost lists no WireGuard servers for {cc}. Choose another country.")
         if known:
             known_filtered = _filter_list(known)
             if known_filtered:
-                reachable = reachable_endpoints(
-                    [f"{name}.cg-dialup.net" for name in probe_sample(known_filtered, nospy_only=nospy_only)]
-                )
+                sample = probe_sample(known_filtered, nospy_only=nospy_only)
+                reachable = reachable_endpoints([f"{name}.cg-dialup.net" for name in sample], **probe_options)
         if not reachable:
             prefix = f"nospy{city_slug}" if nospy_only else city_slug
             pool = [
@@ -106,9 +126,9 @@ def select_native_candidates(
                 pool = [
                     f"{city_slug}-s{rack}-i{idx}.cg-dialup.net" for rack in DIALUP_RACKS for idx in DIALUP_INSTANCES
                 ]
-            reachable = reachable_endpoints(pool)
+            reachable = reachable_endpoints(pool, **probe_options)
         if not reachable:
-            raise RuntimeError(f"No reachable CyberGhost servers found for {cc}. Try another country.")
+            raise EndpointUnavailable(f"No reachable CyberGhost servers found for {cc}. Try another country.")
         candidates = [host[: -len(".cg-dialup.net")] for host in reachable]
 
     unique: list[str] = []
@@ -142,7 +162,9 @@ def _probe_worker(host, output):
         output.close()
 
 
-def reachable_endpoints_with_rtt(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS):
+def reachable_endpoints_with_rtt(
+    hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS, *, checkpoint=None
+):
     """Probe DNS/TCP in killable workers within a total deadline. Returns [(host, rtt_ms), ...]."""
     if not hosts or budget <= 0:
         return []
@@ -179,6 +201,9 @@ def reachable_endpoints_with_rtt(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, gr
             remaining = limit - time.monotonic()
             if remaining <= 0:
                 break
+            if checkpoint:
+                checkpoint()
+                remaining = min(remaining, 0.1)
             for waited in multiprocessing.connection.wait(pending, timeout=remaining):
                 reader = cast("Any", waited)
                 process = pending.pop(reader)
@@ -210,9 +235,12 @@ def reachable_endpoints_with_rtt(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, gr
     return sorted(answered, key=lambda item: item[1])
 
 
-def reachable_endpoints(hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS):
+def reachable_endpoints(
+    hosts, budget=ENDPOINT_PROBE_BUDGET_SECONDS, grace=ENDPOINT_PROBE_GRACE_SECONDS, *, checkpoint=None
+):
     """Probe DNS/TCP and return reachable hostnames fastest-first."""
-    return [host for host, _ in reachable_endpoints_with_rtt(hosts, budget=budget, grace=grace)]
+    results = reachable_endpoints_with_rtt(hosts, budget=budget, grace=grace, checkpoint=checkpoint)
+    return [host for host, _ in results]
 
 
 def probe_favorite_countries(country_codes, budget=2.2):
@@ -334,7 +362,7 @@ def _try_addkey(host, pub_key, token, secret, deadline):
         return None, None, clean_command_error(api_err, "CyberGhost API request failed")[:256], False
 
 
-def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, deadline):
+def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, deadline, *, checkpoint=None):
     """Perform bounded hedged 2-way key exchange against the selected endpoint candidates.
 
     Candidate 0 starts immediately; if it has not answered within 250 ms and a
@@ -356,7 +384,7 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
             if done:
                 data, host, err, fatal = f0.result()
                 if fatal:
-                    raise RuntimeError(err)
+                    raise KeyExchangeRejected(err)
                 if data is not None:
                     return data, host
                 last_error_msg = err
@@ -364,6 +392,7 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
             else:
                 f1 = pool.submit(_try_addkey, cand_list[1], pub_key, token, secret, deadline)
                 pending = {f0, f1}
+                auth_error = None
                 while pending:
                     rem = max(0.05, deadline - time.monotonic())
                     finished, pending = concurrent.futures.wait(
@@ -375,20 +404,26 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
                     for fut in finished:
                         data, host, err, fatal = fut.result()
                         if fatal:
-                            raise RuntimeError(err)
+                            # One endpoint can reject a key that its already-running peer accepts.
+                            auth_error = err
+                            continue
                         if data is not None:
                             return data, host
                         if err:
                             last_error_msg = err
+                if auth_error:
+                    raise KeyExchangeRejected(auth_error)
 
     for host in cand_list[start_idx:]:
+        if checkpoint:
+            checkpoint()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             last_error_msg = "WireGuard connection attempt timed out"
             break
         data, ok_host, err, fatal = _try_addkey(host, pub_key, token, secret, deadline)
         if fatal:
-            raise RuntimeError(err)
+            raise KeyExchangeRejected(err)
         if data is not None:
             addkey_data = data
             connected_host = ok_host
@@ -402,5 +437,6 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
             err += f" ({last_error_msg})"
         if last_error_msg and re.search(r"TLS|certificate|hostname|SSL", last_error_msg, re.I):
             err += " Check your system clock, CA certificates and network, then retry or refresh with Link account."
+        # Only failed reachability probes establish endpoint unavailability.
         raise RuntimeError(err)
     return addkey_data, connected_host

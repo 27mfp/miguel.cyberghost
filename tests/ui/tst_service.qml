@@ -119,6 +119,55 @@ TestCase {
     verify(hop !== undefined)
   }
 
+  function test_switchRequiresConsentAndCanBeCancelled() {
+    var svc = createTemporaryObject(factory, this)
+    var proc = findDaemonProc(svc)
+    svc.setupDone = true
+    svc.connected = true
+    svc.activeCountry = "GB"
+    svc.connectTo("NL")
+    const request = parsedWrites(proc).pop()
+    compare(request.op, "connect")
+    svc.toggle()
+    const cancel = parsedWrites(proc).pop()
+    compare(cancel.op, "cancel_connect")
+    compare(cancel.request, request.id)
+    svc._handleDaemonLine(JSON.stringify({type: "response", id: request.id, ok: false, code: "cancelled"}))
+    verify(!svc.busy && svc.connected && !svc.pendingSwitch)
+    compare(svc.activeCountry, "GB")
+    svc.connectTo("NL")
+    const retry = parsedWrites(proc).pop()
+    svc._handleDaemonLine(JSON.stringify({type: "response", id: retry.id, ok: false, code: "switch_confirmation"}))
+    compare(svc.pendingSwitch.country, "NL")
+    compare(parsedWrites(proc).pop().id, retry.id)
+    svc.confirmSwitch()
+    const confirmed = parsedWrites(proc).pop()
+    compare(confirmed.op, "retry_switch")
+    compare(confirmed.request, retry.id)
+    verify(!svc.pendingSwitch && svc.busy)
+    svc.integrityAudit = {ok: true}
+    svc._handleDaemonLine(JSON.stringify({type: "event", event: "committing", request: confirmed.id}))
+    compare(svc.integrityAudit, null)
+    svc.cancelConnect()
+    compare(parsedWrites(proc).pop().id, confirmed.id)
+    svc._handleDaemonLine(JSON.stringify({type: "response", id: confirmed.id, ok: false, statusUnknown: true}))
+    verify(svc.statusUnknown && !svc.pendingSwitch && !svc.busy && !svc.committing)
+    svc.connectTo("PT")
+    svc.hopIp()
+    compare(parsedWrites(proc).pop().id, confirmed.id)
+  }
+
+  function test_lateOfferAfterCancellationIsIgnored() {
+    const svc = createTemporaryObject(factory, this)
+    svc.setupDone = true
+    svc.connected = true
+    svc.connectTo("NL")
+    const id = svc._connectId
+    svc.cancelConnect()
+    svc._handleDaemonLine(JSON.stringify({type: "response", id: id, ok: false, code: "switch_confirmation"}))
+    verify(!svc.pendingSwitch && !svc.busy && !svc.cancelling)
+  }
+
   function test_namedProfilesConfigureRoutingAndDns() {
     var svc = createTemporaryObject(factory, this)
     svc.applyProfile("cafe-strict", false)

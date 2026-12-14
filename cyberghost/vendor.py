@@ -13,7 +13,7 @@ from .system import clean_command_error, run_bounded, system_binary
 from .validation import validate_country_code, validate_server_selector, validate_streaming_service
 
 
-def get_servers_for_country(country_code, server_type="traffic"):
+def get_servers_for_country(country_code, server_type="traffic", *, checkpoint=None, timeout=5):
     """
     Query the real server instances for a country if cyberghostvpn is present.
 
@@ -34,7 +34,8 @@ def get_servers_for_country(country_code, server_type="traffic"):
             cmd += ["--city", city_slug]
         res = run_bounded(
             cmd,
-            timeout=5,
+            timeout=timeout,
+            checkpoint=checkpoint,
             max_output_bytes=16 * 1024,
         )
 

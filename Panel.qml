@@ -14,7 +14,22 @@ Panel {
   ipcTarget: "miguel.cyberghost"
   manageIpc: false
 
-  required property var cyberghost
+  // The service is injected by the bar as `cyberghost`, but the popup is built
+  // with Loader.setSource(), whose properties are a one-off snapshot: when the
+  // panel loads before the singleton service exists, its cyberghost stays null
+  // and KeyboardPanel's `open` never becomes true, leaving the bar icon inert.
+  // Derive it from the host bar instead, so it appears whenever bar/shell do.
+  property var cyberghost: null
+  Binding {
+    target: root
+    property: "cyberghost"
+    // Strictly boolean: a bar without a service registry must not leave `when`
+    // holding undefined, which Qt would keep as the previous value.
+    when: !!root.bar && !!root.bar.shell && typeof root.bar.shell.serviceFor === "function"
+    value: root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function"
+      ? root.bar.shell.serviceFor("miguel.cyberghost")
+      : null
+  }
   property var anchorItem: null
   property var hostWidget: null
   property real preferredContentWidth: 420
@@ -33,7 +48,7 @@ Panel {
     if (!cyberghost || !cyberghost.setupDone)
       return false
     const key = (event.text || "").toLowerCase()
-    if (key === "t" && !cyberghost.busy && !cyberghost.statusUnknown) {
+    if (key === "t" && (cyberghost.connecting || (!cyberghost.busy && !cyberghost.statusUnknown))) {
       cyberghost.toggle()
       return true
     }
@@ -120,6 +135,22 @@ Panel {
         interactive: contentHeight > height
         clip: true
         QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
+
+        Connections {
+          target: viewport.Window.window
+          function onActiveFocusItemChanged() {
+            const item = viewport.Window.window.activeFocusItem
+            if (!item || !viewport.interactive) return
+            let ancestor = item
+            while (ancestor && ancestor !== dash) ancestor = ancestor.parent
+            if (!ancestor) return
+            const top = item.mapToItem(dash, 0, 0).y
+            const bottom = top + item.height
+            if (top < viewport.contentY) viewport.contentY = Math.max(0, top - Style.space(8))
+            else if (bottom > viewport.contentY + viewport.height)
+              viewport.contentY = Math.min(viewport.contentHeight - viewport.height, bottom - viewport.height + Style.space(8))
+          }
+        }
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {

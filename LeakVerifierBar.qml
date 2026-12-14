@@ -61,7 +61,8 @@ Item {
     }
     AuditPill {
       width: (pillRow.width - pillRow.spacing * 3) / 4
-      label: "DNS ~."
+      objectName: "auditPillDns"
+      label: root.hasAudit && root.audit.dns && root.audit.dns.mode === "global" ? "DNS global" : "DNS ~."
       verified: root.connected && root.dnsOk
       failed: root.hasAudit && !root.dnsOk
       active: root.connected
@@ -116,6 +117,9 @@ Item {
 
       Text {
         text: pill.label
+        width: Math.min(implicitWidth, pill.width - Style.space(18))
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: 8
         textFormat: Text.PlainText
         color: pill.failed
           ? Commons.Color.urgent

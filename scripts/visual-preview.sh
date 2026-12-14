@@ -13,6 +13,8 @@ case "${1:---help}" in
     STAGE=$(mktemp -d)
     trap 'rm -rf -- "$STAGE"' EXIT
     cp "$ROOT"/*.qml "$ROOT"/*.js "$STAGE/"
+    mkdir "$STAGE/assets"
+    cp "$ROOT"/assets/*.js "$STAGE/assets/"
     cp "$ROOT/tests/visual/Fixture.qml" "$STAGE/Fixture.qml"
     cp "$ROOT/tests/visual/manifest.json" "$STAGE/manifest.json"
     omarchy plugin validate "$STAGE"

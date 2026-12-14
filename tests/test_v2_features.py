@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import threading
 import time
 from unittest import mock
 
@@ -126,6 +127,69 @@ def test_hedged_addkey_races_second_candidate_when_first_is_slow():
     assert data["status"] == "OK"
     assert len(calls) == 2
     assert time.monotonic() - started < 0.8
+
+
+@pytest.mark.parametrize("status", [200, 429, 503])
+def test_invalid_or_failed_provider_response_does_not_offer_teardown(status):
+    with mock.patch.object(runner, "api_get", return_value=runner.HttpResponse(status, {}, b"{}")):
+        with pytest.raises(RuntimeError) as failure:
+            runner.exchange_wireguard_key(
+                ["lisbon-s401-i01.cg-dialup.net"], SAMPLE_PUB, "tok", "sec", "PT", time.monotonic() + 5
+            )
+    assert type(failure.value) is RuntimeError
+
+
+@pytest.mark.parametrize("second_status", [200, 403])
+def test_hedged_auth_rejection_waits_only_for_inflight_peer(second_status):
+    second_started = threading.Event()
+    hosts = [f"lisbon-s401-i{i}.cg-dialup.net" for i in range(1, 4)]
+
+    def reply(url, *args, **kwargs):
+        if hosts[0] in url:
+            assert second_started.wait(2)
+            return runner.HttpResponse(401, {}, b"{}")
+        second_started.set()
+        time.sleep(0.05)
+        body = json.dumps({"status": "OK", "server_key": SAMPLE_PUB}).encode()
+        return runner.HttpResponse(second_status, {}, body)
+
+    with mock.patch.object(runner, "api_get", side_effect=reply) as exchange:
+        args = hosts, SAMPLE_PUB, "tok", "sec", "PT", time.monotonic() + 5
+        if second_status == 200:
+            assert runner.exchange_wireguard_key(*args)[1] == hosts[1]
+        else:
+            with pytest.raises(RuntimeError, match="Link account"):
+                runner.exchange_wireguard_key(*args)
+        assert exchange.call_count == 2
+
+
+@pytest.mark.parametrize("condition", ["tunnel", "outside", "competing", "foreign", "empty"])
+def test_global_dns_requires_all_default_resolvers_on_tunnel(condition):
+    servers = [{"address": [192, 0, 2, i]} for i in (1, 2)]
+    status = [
+        {
+            "resolvConfMode": "foreign" if condition == "foreign" else "stub",
+            "servers": [] if condition == "empty" else servers,
+        },
+        {"ifindex": 2, "defaultRoute": condition == "competing", "searchDomains": [{"name": "internal"}]},
+    ]
+
+    def run(cmd, **kwargs):
+        if "resolvectl" in cmd[0]:
+            body = json.dumps(status) if "--json=short" in cmd else "Link 5 (cyberghost)"
+        else:
+            outside = condition == "outside" and cmd[-1] == "192.0.2.2"
+            body = json.dumps([{"dev": "wlan0" if outside else "cyberghost"}])
+        return subprocess.CompletedProcess(cmd, 0, body, "")
+
+    with (
+        mock.patch.object(runner, "system_binary", side_effect=lambda name: f"/usr/bin/{name}"),
+        mock.patch.object(runner, "run_bounded", side_effect=run),
+    ):
+        audit = runner.run_integrity_audit()
+    assert audit["dns"]["ok"] is (condition == "tunnel")
+    if condition == "tunnel":
+        assert audit["dns"]["mode"] == "global"
 
 
 def test_integrity_audit_verifies_all_four_pillars():

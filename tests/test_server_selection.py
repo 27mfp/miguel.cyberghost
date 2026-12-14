@@ -110,6 +110,15 @@ def test_probe_stops_after_the_grace_period_instead_of_waiting_for_slow_hosts():
         assert time.monotonic() - started < 1.0
 
 
+def test_cancellation_interrupts_a_stalled_probe():
+    checkpoint = mock.Mock(side_effect=[None, RuntimeError("cancelled")])
+    with mock.patch.object(runner, "_probe_endpoint", side_effect=fake_probe({"stuck": 2.0})):
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="cancelled"):
+            runner.reachable_endpoints(["stuck"], budget=3, checkpoint=checkpoint)
+        assert time.monotonic() - started < 1.0
+
+
 def test_probe_budget_is_a_hard_limit():
     with mock.patch.object(runner, "_probe_endpoint", side_effect=fake_probe({"stuck": 2.0})):
         started = time.monotonic()
