@@ -66,6 +66,20 @@ def test_auth_failure_does_not_offer_disconnect(panel):
     assert not send(2, "retry_switch", request=1)["ok"]
 
 
+def test_rejected_exchange_requires_a_tunnel_established_here_and_never_reprompts(panel):
+    import cyberghost_daemon as daemon
+
+    service, connect, send = panel
+    connect.side_effect = daemon.KeyExchangeRejected("Authentication failed")
+    assert not send(1, "connect", country="NL")["code"]
+    service._active_server = "london-s401-i1"
+    assert send(2, "connect", country="NL")["code"] == "switch_rejected"
+    assert not connect.call_args.kwargs["_interrupt"]
+    assert not send(3, "retry_switch", request=2)["code"]
+    assert connect.call_args.kwargs["_interrupt"]
+    assert not send(4, "retry_switch", request=3)["ok"]
+
+
 def test_cancel_targets_only_the_preparing_request(panel):
     service, connect, send = panel
 

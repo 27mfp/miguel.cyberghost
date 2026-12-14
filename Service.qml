@@ -498,8 +498,9 @@ Item {
           if (op === "retry_switch" && !connected) lastError = "Switch cancelled. The VPN is disconnected."
           return
         }
-        if (res.code === "switch_confirmation" && connected && !statusUnknown && !legacyTunnel && country === targetCode) {
-          pendingSwitch = { request: res.id, country: targetCode }
+        const rejected = res.code === "switch_rejected"
+        if ((res.code === "switch_confirmation" || rejected) && connected && !statusUnknown && !legacyTunnel && country === targetCode) {
+          pendingSwitch = { request: res.id, country: targetCode, rejected: rejected }
           return
         }
         lastError = res.error || "Connection failed"

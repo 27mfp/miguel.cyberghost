@@ -323,7 +323,12 @@ Item {
       spacing: Style.space(6)
       Text {
         width: parent.width
-        text: root.service && root.service.pendingSwitch ? Translations.t("switch.warning", root.uiLanguage, root.service.pendingSwitch.country) : ""
+        objectName: "switchWarning"
+        text: {
+          const offer = root.service && root.service.pendingSwitch
+          if (!offer) return ""
+          return Translations.t(offer.rejected ? "switch.rejected" : "switch.warning", root.uiLanguage, offer.country)
+        }
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
         color: root.foreground

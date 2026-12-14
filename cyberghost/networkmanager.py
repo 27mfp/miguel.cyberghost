@@ -498,6 +498,7 @@ def _connect(
         session=account,
         nospy_only=nospy_only,
         exclude_servers=exclude_servers,
+        switching=bool(_checkpoint and interface_operstate()),
         **checkpoints,
     )
     if _checkpoint:
@@ -674,13 +675,55 @@ def fetch_public_ip_info(timeout=5.0, *, bind_interface=None):
     return None
 
 
+def _global_dns_via_tunnel(resolvectl, ip_bin):
+    """Check resolved's default upstream routes, not domain-specific split DNS."""
+    result = run_bounded([resolvectl, "--json=short", "status"], timeout=3, max_output_bytes=65536)
+    if result.returncode:
+        return False
+    entries = json.loads(result.stdout)
+    if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+        return False
+    global_config = [item for item in entries if "ifindex" not in item]
+    if len(global_config) != 1 or global_config[0].get("resolvConfMode") != "stub":
+        return False
+    for link in entries:
+        if "ifindex" not in link:
+            continue
+        if link.get("defaultRoute") is not False:
+            return False
+        if any(domain.get("name") == "." for domain in link.get("searchDomains", [])):
+            return False
+    servers = global_config[0].get("servers")
+    if not isinstance(servers, list) or not 1 <= len(servers) <= 8:
+        return False
+    deadline = time.monotonic() + 3
+    for server in servers:
+        if server.get("ifindex") or server.get("accessible") is False:
+            return False
+        packed = server.get("address")
+        if (
+            not isinstance(packed, list)
+            or len(packed) not in (4, 16)
+            or not all(type(octet) is int for octet in packed)
+        ):
+            return False
+        address = ipaddress.ip_address(bytes(packed))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        route = run_bounded([ip_bin, "-j", "route", "get", str(address)], timeout=remaining, max_output_bytes=8192)
+        if route.returncode or json.loads(route.stdout)[0].get("dev") != INTERFACE:
+            return False
+    return True
+
+
 def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False):
-    """Unprivileged 4-pill leak integrity check (<15 ms locally without IP fetch).
+    """Unprivileged 4-pill integrity check without external IP lookups.
 
     Checks:
       1. IPv4 default route (`ip -j route get 1.1.1.1`) -> dev == cyberghost
       2. IPv6 trap (`ip -j -6 route get 2606:4700:4700::1111`) -> dev == cyberghost or unreachable
-      3. DNS routing domain (`resolvectl status cyberghost`) -> contains `~.`
+      3. VPN DNS routing domain or verified routes to all global default resolvers
       4. Egress exit check -> observed public IP country matches expected country
     """
     ip_bin = None
@@ -723,7 +766,8 @@ def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False
         except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError):
             pass
 
-    # 3. DNS ~. exclusive domain
+    # 3. NetworkManager's global DNS settings can override the VPN's ~. domain.
+    dns_mode = "unknown"
     dns_ok = False
     dns_detail = ""
     try:
@@ -731,10 +775,16 @@ def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False
         rd = run_bounded([resolvectl, "status", INTERFACE], timeout=3, max_output_bytes=16384)
         if rd.returncode == 0:
             text = rd.stdout or ""
-            dns_ok = "~." in text
+            dns_ok = "~." in text.split()
             m = re.search(r"Current DNS Server:\s*(\S+)", text)
             dns_detail = m.group(1) if m else ("~." if dns_ok else "no ~.")
-    except (FileNotFoundError, OSError, subprocess.TimeoutExpired, RuntimeError):
+            if dns_ok:
+                dns_mode = "link"
+            elif ip_bin and _global_dns_via_tunnel(resolvectl, ip_bin):
+                dns_mode = "global"
+                dns_detail = "global"
+                dns_ok = True
+    except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
         pass
 
     # 4. Egress exit country (strictly local evaluation against cached IP observation;
@@ -751,7 +801,7 @@ def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False
         "ok": route_ok and ipv6_ok and dns_ok and (exit_ok if exit_checked else True),
         "route": {"ok": route_ok, "dev": route_dev or "none"},
         "ipv6": {"ok": ipv6_ok, "dev": ipv6_dev or "none"},
-        "dns": {"ok": dns_ok, "server": dns_detail},
+        "dns": {"ok": dns_ok, "server": dns_detail, "mode": dns_mode},
         "exit": {
             "ok": exit_ok,
             "checked": exit_checked,

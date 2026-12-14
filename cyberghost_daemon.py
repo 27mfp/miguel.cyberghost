@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import CancelledError
 from typing import Any
 
 # Ensure repo-local `cyberghost` package resolves cleanly under `-I` / `-Es`.
@@ -56,7 +57,7 @@ from cyberghost.server_data import (  # noqa: E402
     live_server_inventory,
     session_usable,
 )
-from cyberghost.server_selection import EndpointUnavailable, probe_favorite_countries  # noqa: E402
+from cyberghost.server_selection import EndpointUnavailable, KeyExchangeRejected, probe_favorite_countries  # noqa: E402
 from cyberghost.system import clean_command_error, lifecycle_lock  # noqa: E402
 from cyberghost.validation import validate_country_code  # noqa: E402
 
@@ -617,7 +618,7 @@ class CyberGhostDaemon:
                     self._reconcile_status(trigger="switch_interrupted")
                 with self._state_lock:
                     if self._cancel_requested:
-                        raise RuntimeError("Connection cancelled.")
+                        raise CancelledError("Connection cancelled.")
                     if stage == "removing" and self._session_gen != start_gen:
                         raise RuntimeError("The VPN session changed. Try again.")
                     if stage == "commit":
@@ -693,16 +694,17 @@ class CyberGhostDaemon:
                         self._connect_request = None
                         self._expect_disconnect = False
                         code = getattr(exc, "code", "")
+                        rejected = isinstance(exc, KeyExchangeRejected) and bool(self._active_server)
                         if self._cancel_requested:
                             code = "cancelled"
                         elif (
-                            isinstance(exc, EndpointUnavailable)
+                            (isinstance(exc, EndpointUnavailable) or rejected)
                             and not interrupt
                             and status.get("state") == "activated"
                             and self._session_gen == start_gen
                         ):
                             self._switch_offer = raw_cmd.copy()
-                            code = "switch_confirmation"
+                            code = "switch_rejected" if rejected else "switch_confirmation"
                     self._reply(
                         req_id,
                         False,

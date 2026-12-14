@@ -43,6 +43,7 @@ var en = {
   "setup.disconnectTunnel": "Disconnect existing tunnel",
 
   "switch.warning": "Could not prepare %1 with this VPN active. Disconnect and retry? Traffic may go outside the VPN during the retry and if it fails or you cancel.",
+  "switch.rejected": "The server refused the connection to %1. Disconnecting may not help. Traffic may go outside the VPN during the retry and if it fails or you cancel.",
   "switch.keep": "Keep VPN",
   "switch.retry": "Disconnect and retry",
   "switch.cancel": "Cancel",
@@ -120,6 +121,7 @@ var ptPT = {
   "setup.disconnectTunnel": "Desligar túnel existente",
 
   "switch.warning": "Não foi possível preparar a ligação a %1 com a VPN ativa. Desligar e tentar novamente? O tráfego pode passar fora da VPN durante a tentativa e se esta falhar ou for cancelada.",
+  "switch.rejected": "O servidor recusou a ligação a %1. Desligar pode não resolver o problema. O tráfego pode passar fora da VPN durante a nova tentativa e se esta falhar ou for cancelada.",
   "switch.keep": "Manter VPN",
   "switch.retry": "Desligar e tentar de novo",
   "switch.cancel": "Cancelar",

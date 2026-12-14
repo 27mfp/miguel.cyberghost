@@ -28,6 +28,10 @@ from .validation import validate_country_code, validate_endpoint_host, validate_
 from .vendor import get_servers_for_country
 
 
+class KeyExchangeRejected(RuntimeError):
+    """The provider returned 401/403 for addKey, not necessarily for account login."""
+
+
 class EndpointUnavailable(RuntimeError):
     """No reachable endpoint during preparation, before profile replacement."""
 
@@ -45,6 +49,7 @@ def select_native_candidates(
     nospy_only=False,
     exclude_servers=None,
     checkpoint=None,
+    switching=False,
 ):
     """Select validated, bounded native WireGuard endpoint candidates.
 
@@ -54,7 +59,16 @@ def select_native_candidates(
     cc = validate_country_code(country_code)
     selected_server = validate_server_selector(server) if server else None
     excluded = {str(item).strip().lower().removesuffix(".cg-dialup.net") for item in (exclude_servers or ()) if item}
-    cli_servers = [] if city or selected_server or nospy_only else get_servers_for_country(cc, server_type)
+    probe_options = {"checkpoint": checkpoint} if checkpoint else {}
+    cli_servers = []
+    if not (city or selected_server or nospy_only):
+        # The optional CLI often stalls inside a tunnel. Keep cold-start discovery unchanged.
+        if switching:
+            cli_servers = get_servers_for_country(cc, server_type, timeout=1, **probe_options)
+        else:
+            cli_servers = get_servers_for_country(cc, server_type, **probe_options)
+        if checkpoint:
+            checkpoint()
     live_servers = None if selected_server or cli_servers else live_server_inventory(cc, session)
 
     if city:
@@ -92,7 +106,6 @@ def select_native_candidates(
         reachable = []
         if checkpoint:
             checkpoint()
-        probe_options = {"checkpoint": checkpoint} if checkpoint else {}
         known = known_servers(cc)
         if known == []:
             raise RuntimeError(f"CyberGhost lists no WireGuard servers for {cc}. Choose another country.")
@@ -371,7 +384,7 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
             if done:
                 data, host, err, fatal = f0.result()
                 if fatal:
-                    raise RuntimeError(err)
+                    raise KeyExchangeRejected(err)
                 if data is not None:
                     return data, host
                 last_error_msg = err
@@ -379,6 +392,7 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
             else:
                 f1 = pool.submit(_try_addkey, cand_list[1], pub_key, token, secret, deadline)
                 pending = {f0, f1}
+                auth_error = None
                 while pending:
                     rem = max(0.05, deadline - time.monotonic())
                     finished, pending = concurrent.futures.wait(
@@ -390,11 +404,15 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
                     for fut in finished:
                         data, host, err, fatal = fut.result()
                         if fatal:
-                            raise RuntimeError(err)
+                            # One endpoint can reject a key that its already-running peer accepts.
+                            auth_error = err
+                            continue
                         if data is not None:
                             return data, host
                         if err:
                             last_error_msg = err
+                if auth_error:
+                    raise KeyExchangeRejected(auth_error)
 
     for host in cand_list[start_idx:]:
         if checkpoint:
@@ -405,7 +423,7 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
             break
         data, ok_host, err, fatal = _try_addkey(host, pub_key, token, secret, deadline)
         if fatal:
-            raise RuntimeError(err)
+            raise KeyExchangeRejected(err)
         if data is not None:
             addkey_data = data
             connected_host = ok_host

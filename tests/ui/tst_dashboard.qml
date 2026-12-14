@@ -183,6 +183,18 @@ TestCase {
     compare(vpn.lastIpAllowOffTunnel, true)
   }
 
+  function test_globalDnsDoesNotClaimExclusiveRoutingDomain() {
+    vpn.connected = true
+    var dash = createTemporaryObject(factory, this, {width: 320})
+    const dns = findChild(dash, "auditPillDns")
+    compare(dns.label, "DNS ~.")
+    vpn.integrityAudit = {dns: {ok: true, mode: "global"}}
+    compare(dns.label, "DNS global")
+    verify(dns.verified)
+    vpn.integrityAudit = {dns: {ok: false, mode: "unknown"}}
+    verify(!dns.verified && dns.failed)
+  }
+
   function test_connectedShowsSparklineAuditNeutralExitAndPrivacyMask() {
     vpn.connected = true
     var dash = createTemporaryObject(factory, this)
@@ -288,7 +300,9 @@ TestCase {
     findChild(dash, "keepVpn").clicked()
     verify(!findChild(dash, "switchNotice").visible)
     compare(vpn.lastConnectCountry, "")
-    vpn.pendingSwitch = {country: "NL", request: 13}
+    vpn.pendingSwitch = {country: "NL", request: 13, rejected: true}
+    const warning = findChild(dash, "switchWarning").text
+    verify(warning.indexOf("refused") >= 0 && warning.indexOf("outside the VPN") >= 0)
     findChild(dash, "retrySwitch").clicked()
     compare(vpn.lastConnectCountry, "NL")
   }
