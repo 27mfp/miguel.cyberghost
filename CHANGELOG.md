@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.1 — 2026-12-14
+
+- **VPN switching:** Keep the current tunnel while preparing the next destination. Cancel during preparation or, after an eligible failure, choose whether to disconnect and retry once. The retry is tied to the original NetworkManager activation. **There is no kill switch:** traffic may leave the VPN during an interrupted retry and after failure or cancellation. Thanks to @GeorgeRodgers for investigating #11 in #18. Implemented in #22.
+- **Exit IP privacy:** Stop automatic off-tunnel lookups. Bind exit IP checks to the VPN interface and ask before checking outside the tunnel when that route cannot be enforced.
+- **DNS checks:** Distinguish VPN link DNS from system-wide DNS and check whether global resolvers are routed through the tunnel. This checks routes, not every application's DNS behavior.
+- **Account linking:** Fix a duplicate response field that could prevent the daemon from reporting successful registration. Thanks to @GeorgeRodgers for #21.
+- **Panel:** Show the requested country while switching, clear previous audit indicators at activation, and improve keyboard navigation, privacy masking and compact layouts.
+
 ## 2.0.0 — 2026-12-07
 
 - **100% Python stdlib & Zero Marketplace Capabilities**: Replaced `requests`/`urllib3` with a thread-safe keep-alive `http.client` pool and `PinnedHTTPSConnection` (`cyberghost/http_pool.py`), renamed `cyberghost/setup.py` to `cyberghost/onboarding.py`, removed all legacy scripts and `sudo`/`pkexec`/package-manager paths (`allowed-capabilities.json` is now `[]`).
