@@ -77,7 +77,6 @@ Ui.BarWidget {
     onActiveChanged: {
       if (active) {
         setSource(Qt.resolvedUrl("Panel.qml"), {
-          cyberghost: root.cyberghost,
           bar: root.bar,
           settings: root.settings,
           anchorItem: widgetBtn,
@@ -88,7 +87,6 @@ Ui.BarWidget {
     Component.onCompleted: {
       if (active) {
         setSource(Qt.resolvedUrl("Panel.qml"), {
-          cyberghost: root.cyberghost,
           bar: root.bar,
           settings: root.settings,
           anchorItem: widgetBtn,
