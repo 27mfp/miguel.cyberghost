@@ -74,6 +74,16 @@ def _set_pdeathsig() -> None:
         pass
 
 
+def register_reply_fields(res):
+    """Drop register()'s own "ok" key: _reply carries the flag itself.
+
+    Passing the result through **res raised TypeError — `_reply() got multiple
+    values for argument 'ok'` — *after* the account had already been linked, so
+    the panel showed a failure for a link that had succeeded.
+    """
+    return {key: value for key, value in (res or {}).items() if key != "ok"}
+
+
 class CyberGhostDaemon:
     """Line-delimited JSON daemon serving the Omarchy singleton Service.qml."""
 
@@ -676,7 +686,7 @@ class CyberGhostDaemon:
                     with contextlib.redirect_stdout(io.StringIO()):
                         res = register(username=username, password=password)
                     clear_memory_caches()
-                    self._reply(req_id, True, action="register", **res, onboarding=check_dict())
+                    self._reply(req_id, True, action="register", **register_reply_fields(res), onboarding=check_dict())
                 except Exception as exc:
                     self._reply(req_id, False, action="register", error=clean_command_error(exc))
                 finally:
