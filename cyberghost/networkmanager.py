@@ -33,10 +33,12 @@ from .http_pool import HttpError, InterfaceBindError, default_pool, probe_interf
 from .server_selection import exchange_wireguard_key, select_native_candidates
 from .system import OperationCancelled, clean_command_error, invoking_user, run_bounded, system_binary
 from .validation import (
+    validate_country_code,
     validate_dns_servers,
     validate_endpoint_host,
     validate_ip,
     validate_port,
+    validate_server_selector,
     validate_wireguard_key,
 )
 from .wireguard import generate_wireguard_keys
@@ -127,6 +129,21 @@ def nm_active_state():
     return ""
 
 
+def nm_activation_path() -> str:
+    """The active instance, not the profile UUID reused across reconnects."""
+    try:
+        result = nmcli(["-t", "-f", "UUID,STATE,ACTIVE-PATH", "connection", "show", "--active"], timeout=5)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return ""
+    if result.returncode != 0:
+        return ""
+    prefix = f"{connection_uuid()}:activated:"
+    paths = [line[len(prefix) :] for line in result.stdout.splitlines() if line.startswith(prefix)]
+    if len(paths) == 1 and re.fullmatch(r"/org/freedesktop/NetworkManager/ActiveConnection/[0-9]+", paths[0]):
+        return paths[0]
+    return ""
+
+
 def nm_profile_exists():
     result = nmcli(["-t", "-f", "UUID", "connection", "show"], timeout=5)
     if result.returncode != 0:
@@ -166,15 +183,22 @@ def legacy_tunnel_active(ip_binary):
     return _interface_state(ip_binary) is True and not nm_state_or_none()
 
 
-def nm_remove_profile(ip_binary):
+def nm_remove_profile(ip_binary, *, activation_path=""):
     """Deactivate and delete our profile; return only verified residual problems."""
     target = connection_uuid()
     problems = []
     for verb, timeout in (("down", 20), ("delete", 10)):
         try:
-            result = nmcli(["connection", verb, "uuid", target], timeout=timeout)
+            if activation_path and verb == "down":
+                result = nmcli(["connection", "down", "apath", activation_path], timeout=timeout)
+                if result.returncode != 0 or nm_active_state():
+                    return ["The VPN session changed or could not be deactivated."]
+            else:
+                result = nmcli(["connection", verb, "uuid", target], timeout=timeout)
         except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
             problems.append(f"nmcli connection {verb} failed: {clean_command_error(exc)}")
+            if activation_path:
+                return problems
             continue
         if result.returncode not in (0, NMCLI_NOT_FOUND):
             problems.append(clean_command_error(result.stderr or result.stdout, f"nmcli connection {verb} failed"))
@@ -345,10 +369,12 @@ def nm_activate(profile_args, private_key, ip_binary, deadline, *, persist=False
     target = connection_uuid()
     key = validate_wireguard_key(private_key)
     save_cmd = "save persistent" if persist else "save temporary"
+    created = False
     try:
         added = nmcli(profile_args, timeout=15)
         if added.returncode != 0:
             raise RuntimeError(clean_command_error(added.stderr or added.stdout, "Could not create the VPN connection"))
+        created = True
         # Private key goes ONLY via scriptable stdin editor, never argv or disk.
         keyed = nmcli(
             ["connection", "edit", "uuid", target],
@@ -370,7 +396,9 @@ def nm_activate(profile_args, private_key, ip_binary, deadline, *, persist=False
         if nm_active_state() != "activated" or _interface_state(ip_binary) is not True:
             raise RuntimeError("NetworkManager reported success but the CyberGhost interface is not active")
     except (OperationCancelled, OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
-        problems = nm_remove_profile(ip_binary)
+        # A failed add can mean another client already owns this UUID. CLI
+        # SIGTERM can also interrupt a successful add before nmcli returns.
+        problems = nm_remove_profile(ip_binary) if created or isinstance(exc, OperationCancelled) else []
         message = clean_command_error(exc, "WireGuard activation failed")
         if problems:
             message += f"; rollback incomplete: {'; '.join(problems)}"
@@ -393,10 +421,16 @@ def connect(
     dns_preset="cyberghost",
     custom_dns=None,
     persist=False,
+    _retry_activation="",
+    _checkpoint=None,
 ):
     """Roll back cancellation through the entire connection publication boundary."""
     replacement = {"started": False}
     extra_kwargs = {}
+    if _retry_activation:
+        extra_kwargs["_retry_activation"] = _retry_activation
+    if _checkpoint:
+        extra_kwargs["_checkpoint"] = _checkpoint
     if nospy_only:
         extra_kwargs["nospy_only"] = nospy_only
     if exclude_servers:
@@ -442,6 +476,8 @@ def _connect(
     dns_preset="cyberghost",
     custom_dns=None,
     persist=False,
+    _retry_activation="",
+    _checkpoint=None,
 ):
     """Negotiate a CyberGhost peer and activate it as an NM WireGuard connection."""
     if os.geteuid() == 0:
@@ -459,6 +495,26 @@ def _connect(
     account = load_account(config_path)
     token, secret = account["token"], account["secret"]
     priv_key, pub_key = generate_wireguard_keys()
+
+    def remove_current():
+        problems = nm_remove_profile(ip_binary, activation_path=_retry_activation)
+        if problems:
+            raise RuntimeError("Cannot replace the existing CyberGhost connection: " + "; ".join(problems))
+
+    if _retry_activation:
+        validate_country_code(country_code)
+        if server:
+            validate_server_selector(server)
+        validate_split_cidrs(custom_cidrs)
+        resolve_dns_servers({}, dns_preset, custom_dns)
+        if nm_activation_path() != _retry_activation:
+            raise RuntimeError("The active VPN changed. Check its status before retrying.")
+        if _checkpoint:
+            _checkpoint("removing")
+        remove_current()
+    if _checkpoint:
+        _checkpoint("removed" if _retry_activation else "preparing")
+    checkpoints = {"checkpoint": _checkpoint} if _checkpoint else {}
     cc, candidates = select_native_candidates(
         country_code,
         server_type,
@@ -467,8 +523,14 @@ def _connect(
         session=account,
         nospy_only=nospy_only,
         exclude_servers=exclude_servers,
+        switching=bool(_checkpoint and interface_operstate()),
+        **checkpoints,
     )
-    addkey_data, connected_host = exchange_wireguard_key(candidates, pub_key, token, secret, cc, deadline)
+    if _checkpoint:
+        _checkpoint()
+    addkey_data, connected_host = exchange_wireguard_key(
+        candidates, pub_key, token, secret, cc, deadline, **checkpoints
+    )
 
     dns_servers = resolve_dns_servers(addkey_data, dns_preset=dns_preset, custom_dns=custom_dns)
     server_ip = validate_endpoint_host(addkey_data.get("server_ip") or connected_host)
@@ -488,10 +550,13 @@ def _connect(
         persist=persist,
     )
 
+    if _retry_activation and (nm_profile_exists() or _interface_state(ip_binary) is not False):
+        raise RuntimeError("The VPN session changed during retry. Check its status before continuing.")
+    if _checkpoint:
+        _checkpoint("commit")
+    if not _retry_activation:
+        remove_current()
     replacement["started"] = True
-    problems = nm_remove_profile(ip_binary)
-    if problems:
-        raise RuntimeError("Cannot replace the existing CyberGhost connection: " + "; ".join(problems))
     nm_activate(profile_args, priv_key, ip_binary, deadline, persist=persist)
 
     print("VPN connection established.")
@@ -638,13 +703,55 @@ def fetch_public_ip_info(timeout=5.0, *, bind_interface=None):
     return None
 
 
+def _global_dns_via_tunnel(resolvectl, ip_bin):
+    """Check resolved's default upstream routes, not domain-specific split DNS."""
+    result = run_bounded([resolvectl, "--json=short", "status"], timeout=3, max_output_bytes=65536)
+    if result.returncode:
+        return False
+    entries = json.loads(result.stdout)
+    if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+        return False
+    global_config = [item for item in entries if "ifindex" not in item]
+    if len(global_config) != 1 or global_config[0].get("resolvConfMode") != "stub":
+        return False
+    for link in entries:
+        if "ifindex" not in link:
+            continue
+        if link.get("defaultRoute") is not False:
+            return False
+        if any(domain.get("name") == "." for domain in link.get("searchDomains", [])):
+            return False
+    servers = global_config[0].get("servers")
+    if not isinstance(servers, list) or not 1 <= len(servers) <= 8:
+        return False
+    deadline = time.monotonic() + 3
+    for server in servers:
+        if server.get("ifindex") or server.get("accessible") is False:
+            return False
+        packed = server.get("address")
+        if (
+            not isinstance(packed, list)
+            or len(packed) not in (4, 16)
+            or not all(type(octet) is int for octet in packed)
+        ):
+            return False
+        address = ipaddress.ip_address(bytes(packed))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        route = run_bounded([ip_bin, "-j", "route", "get", str(address)], timeout=remaining, max_output_bytes=8192)
+        if route.returncode or json.loads(route.stdout)[0].get("dev") != INTERFACE:
+            return False
+    return True
+
+
 def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False):
-    """Unprivileged 4-pill leak integrity check (<15 ms locally without IP fetch).
+    """Unprivileged 4-pill integrity check without external IP lookups.
 
     Checks:
       1. IPv4 default route (`ip -j route get 1.1.1.1`) -> dev == cyberghost
       2. IPv6 trap (`ip -j -6 route get 2606:4700:4700::1111`) -> dev == cyberghost or unreachable
-      3. DNS routing domain (`resolvectl status cyberghost`) -> contains `~.`
+      3. VPN DNS routing domain or verified routes to all global default resolvers
       4. Egress exit check -> observed public IP country matches expected country
     """
     ip_bin = None
@@ -687,7 +794,8 @@ def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False
         except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError):
             pass
 
-    # 3. DNS ~. exclusive domain
+    # 3. NetworkManager's global DNS settings can override the VPN's ~. domain.
+    dns_mode = "unknown"
     dns_ok = False
     dns_detail = ""
     try:
@@ -695,10 +803,16 @@ def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False
         rd = run_bounded([resolvectl, "status", INTERFACE], timeout=3, max_output_bytes=16384)
         if rd.returncode == 0:
             text = rd.stdout or ""
-            dns_ok = "~." in text
+            dns_ok = "~." in text.split()
             m = re.search(r"Current DNS Server:\s*(\S+)", text)
             dns_detail = m.group(1) if m else ("~." if dns_ok else "no ~.")
-    except (FileNotFoundError, OSError, subprocess.TimeoutExpired, RuntimeError):
+            if dns_ok:
+                dns_mode = "link"
+            elif ip_bin and _global_dns_via_tunnel(resolvectl, ip_bin):
+                dns_mode = "global"
+                dns_detail = "global"
+                dns_ok = True
+    except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
         pass
 
     # 4. Egress exit country (strictly local evaluation against cached IP observation;
@@ -715,7 +829,7 @@ def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False
         "ok": route_ok and ipv6_ok and dns_ok and (exit_ok if exit_checked else True),
         "route": {"ok": route_ok, "dev": route_dev or "none"},
         "ipv6": {"ok": ipv6_ok, "dev": ipv6_dev or "none"},
-        "dns": {"ok": dns_ok, "server": dns_detail},
+        "dns": {"ok": dns_ok, "server": dns_detail, "mode": dns_mode},
         "exit": {
             "ok": exit_ok,
             "checked": exit_checked,

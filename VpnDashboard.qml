@@ -112,7 +112,9 @@ Item {
 
   readonly property string headerPillText: {
     if (!service) return "WG"
-    if (service.connecting) return "WG · Connecting…"
+    if (service.statusUnknown) return Translations.t("switch.unknown", uiLanguage)
+    if (service.cancelling) return Translations.t("switch.cancelling", uiLanguage)
+    if (service.connecting) return "WG · " + Translations.t("switch.connecting", uiLanguage)
     if (service.disconnecting) return "WG · Stopping…"
     if (service.connected) return "WG · " + formatUptime(service.uptimeSec)
     return "WG · Standby"
@@ -157,6 +159,7 @@ Item {
         spacing: Style.space(8)
 
         GhostIcon {
+          id: headerGhost
           anchors.verticalCenter: parent.verticalCenter
           iconSize: Style.space(20)
           color: root.service.connected ? root.accent : root.foreground
@@ -168,6 +171,7 @@ Item {
 
         Text {
           anchors.verticalCenter: parent.verticalCenter
+          visible: headerGhost.width + implicitWidth + headerStatus.width + Style.space(24) <= headerActions.x
           text: "CyberGhost VPN"
           textFormat: Text.PlainText
           color: root.foreground
@@ -179,6 +183,8 @@ Item {
         Rectangle {
           anchors.verticalCenter: parent.verticalCenter
           height: Style.space(18)
+          id: headerStatus
+          objectName: "vpnHeaderStatus"
           width: pillLabel.implicitWidth + Style.space(10)
           radius: height * 0.5
           color: root.service.connected
@@ -204,6 +210,8 @@ Item {
       }
 
       Row {
+        id: headerActions
+        objectName: "vpnHeaderActions"
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         spacing: Style.space(4)
@@ -254,7 +262,7 @@ Item {
           objectName: "vpnPrimaryAction"
           visible: root.service.setupDone
           anchors.verticalCenter: parent.verticalCenter
-          readonly property bool checked: root.service.connected || root.service.connecting
+          readonly property bool checked: !root.service.statusUnknown && (root.service.connected || root.service.connecting)
           width: Style.space(38)
           height: Style.space(22)
           radius: height * 0.5
@@ -287,7 +295,7 @@ Item {
 
           MouseArea {
             anchors.fill: parent
-            enabled: !root.service.busy
+            enabled: (!root.service.busy && !root.service.statusUnknown) || (root.service.connecting && !root.service.cancelling && !root.service.committing)
             cursorShape: Qt.PointingHandCursor
             onClicked: root.toggleRequested()
           }
@@ -303,6 +311,58 @@ Item {
       foreground: root.foreground
       accent: root.accent
       fontFamily: root.fontFamily
+    }
+
+    Button {
+      objectName: "cancelConnection"
+      focusable: true
+      visible: !!(root.service && root.service.connecting && !root.service.cancelling && !root.service.committing)
+      text: Translations.t("switch.cancel", root.uiLanguage)
+      fontFamily: root.fontFamily
+      foreground: root.foreground
+      onClicked: root.service.cancelConnect()
+    }
+
+    Column {
+      id: switchNotice
+      objectName: "switchNotice"
+      visible: !!(root.service && root.service.pendingSwitch && root.service.connected && !root.service.busy && !root.service.statusUnknown)
+      width: parent.width
+      spacing: Style.space(6)
+      Text {
+        width: parent.width
+        objectName: "switchWarning"
+        text: {
+          const offer = root.service && root.service.pendingSwitch
+          if (!offer) return ""
+          return Translations.t(offer.rejected ? "switch.rejected" : "switch.warning", root.uiLanguage, offer.country)
+        }
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+      }
+      Flow {
+        width: parent.width
+        spacing: Style.space(6)
+        Button {
+          objectName: "keepVpn"
+          focusable: true
+          text: Translations.t("switch.keep", root.uiLanguage)
+          fontFamily: root.fontFamily
+          foreground: root.foreground
+          onClicked: root.service.pendingSwitch = null
+        }
+        Button {
+          objectName: "retrySwitch"
+          focusable: true
+          text: Translations.t("switch.retry", root.uiLanguage)
+          fontFamily: root.fontFamily
+          foreground: root.foreground
+          onClicked: root.service.confirmSwitch()
+        }
+      }
     }
 
     // ---- Status / Error Notice (only when needed) --------------------------
@@ -336,6 +396,7 @@ Item {
       // 2. Hero Interactive World Map (142px)
       WorldMapHero {
         id: worldMap
+        uiLanguage: root.uiLanguage
         width: parent.width
         service: root.service
         foreground: root.foreground
@@ -352,7 +413,7 @@ Item {
         id: leakBar
         width: parent.width
         audit: root.service.integrityAudit
-        connected: root.service.connected
+        connected: root.service.connected && !root.service.statusUnknown
         activeCountry: root.service.activeCountry
         foreground: root.foreground
         accent: root.accent
@@ -399,6 +460,7 @@ Item {
             height: Style.space(17)
 
             Row {
+              id: ipRow
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(6)
@@ -539,6 +601,7 @@ Item {
             Text {
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
+              visible: ipRow.implicitWidth + implicitWidth + Style.space(8) <= parent.width
               text: "Profile: " + root.profileBadge
               textFormat: Text.PlainText
               color: root.dim
@@ -568,6 +631,7 @@ Item {
                 font.pixelSize: Style.font.caption
               }
               Text {
+                width: Math.max(0, parent.width - Style.space(64) - (noSpyTag.visible ? noSpyTag.width + parent.spacing : 0))
                 text: root.service.hideDetails
                   ? "Hidden"
                   : (root.service.connected && root.service.activeServer
@@ -582,6 +646,7 @@ Item {
                 elide: Text.ElideRight
               }
               Rectangle {
+                id: noSpyTag
                 visible: root.service.nospyOnly || (root.service.activeServer && root.service.activeServer.indexOf("nospy") === 0)
                 height: Style.space(14)
                 width: nospyLbl.implicitWidth + Style.space(8)
@@ -610,6 +675,7 @@ Item {
               readonly property int rttVal: root.service.countryRtts && root.service.countryRtts[targetCode]
                 ? root.service.countryRtts[targetCode].rtt_ms : 0
               text: {
+                if (parent.width < Style.space(300)) return rttVal > 0 ? rttVal + "ms" : ""
                 if (root.service.activeServerLoad >= 0) {
                   return "Load " + root.service.activeServerLoad + "%" + (rttVal > 0 ? " · " + rttVal + "ms" : "")
                 }
@@ -755,7 +821,17 @@ Item {
                   anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
-                  text: quickChip.modelData + (quickChip.rttMs > 0 ? " " + quickChip.rttMs + "ms" : "")
+                  text: quickChip.modelData
+                  textFormat: Text.PlainText
+                  color: quickChip.isSelected ? root.foreground : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.weight: quickChip.isSelected ? Font.DemiBold : Font.Normal
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                  visible: quickChip.rttMs > 0 && implicitWidth + Style.space(42) <= quickChip.width
+                  text: quickChip.rttMs + "ms"
                   textFormat: Text.PlainText
                   color: quickChip.isSelected ? root.foreground : root.dim
                   font.family: root.fontFamily
@@ -800,7 +876,10 @@ Item {
         Text {
           anchors.horizontalCenter: parent.horizontalCenter
           anchors.bottom: parent.bottom
-          text: "t toggle · / country · n hop · c ip · h mask · r check · esc"
+          width: parent.width
+          horizontalAlignment: Text.AlignHCenter
+          text: width < Style.space(340) ? "t toggle · / country · h mask · esc" : "t toggle · / country · n hop · c ip · h mask · r check · esc"
+          elide: Text.ElideRight
           textFormat: Text.PlainText
           color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.60)
           font.family: root.fontFamily

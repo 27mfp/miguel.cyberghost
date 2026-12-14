@@ -34,6 +34,8 @@ def run_bounded(
     input_data=None,
     max_output_bytes=MAX_SUBPROCESS_OUTPUT_BYTES,
     env=None,
+    *,
+    checkpoint=None,
 ):
     """Run a command with a hard output and wall-clock limit."""
     if not command:
@@ -70,13 +72,17 @@ def run_bounded(
                 stdin.close()
 
         deadline = time.monotonic() + timeout
-        while selector.get_map():
+
+        def wait_slice():
+            if checkpoint:
+                checkpoint()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(argv, timeout)
-            events = selector.select(remaining)
-            if not events:
-                raise subprocess.TimeoutExpired(argv, timeout)
+            return min(0.1, remaining) if checkpoint else remaining
+
+        while selector.get_map():
+            events = selector.select(wait_slice())
             for key, _ in events:
                 if key.data == "stdin":
                     try:
@@ -100,20 +106,20 @@ def run_bounded(
                     raise RuntimeError(f"Command output exceeded {max_output_bytes} bytes")
                 buffers[key.data].extend(chunk)
 
-        exit_code = process.wait(timeout=max(0, deadline - time.monotonic()))
+        while True:
+            interval = wait_slice()
+            try:
+                exit_code = process.wait(timeout=interval)
+                break
+            except subprocess.TimeoutExpired:
+                if not checkpoint:
+                    raise
         return subprocess.CompletedProcess(
             argv,
             exit_code,
             buffers["stdout"].decode("utf-8", errors="replace"),
             buffers["stderr"].decode("utf-8", errors="replace"),
         )
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait()
-        raise
     except BaseException:
         try:
             os.killpg(process.pid, signal.SIGKILL)

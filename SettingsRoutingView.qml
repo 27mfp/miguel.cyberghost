@@ -152,7 +152,18 @@ Column {
   }
 
   // ---- DNS Presets ---------------------------------------------------------
-  SectionLabel { text: "TUNNEL DNS PRESET (EXCLUSIVE ~.)"; color: root.dim; font.family: root.fontFamily }
+  SectionLabel { text: "TUNNEL DNS PRESET"; color: root.dim; font.family: root.fontFamily }
+  Text {
+    objectName: "globalDnsNotice"
+    width: parent.width
+    visible: !!(root.service && root.service.connected && root.service.integrityAudit
+      && root.service.integrityAudit.dns && root.service.integrityAudit.dns.mode === "global")
+    text: "System DNS overrides this preset. Global resolvers are routed through the VPN."
+    color: root.foreground
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+    wrapMode: Text.WordWrap
+  }
 
   Row {
     width: parent.width

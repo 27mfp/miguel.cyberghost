@@ -31,7 +31,7 @@ Open the Ghost icon in the Omarchy bar and link your CyberGhost account. Device 
 ## Features
 
 - **Interactive World Map & Quick-Hop**: Click any hub on the vector map to connect, hover to preview city and measured TCP:1337 latency, or press `n` / `[↻]` to rotate to a fresh endpoint and X25519 WireGuard keypair.
-- **4-Pill Leak Integrity Bar**: Unprivileged audit verifying IPv4 tunnel route (`ip -j route get 1.1.1.1`), IPv6 trap (`::/0` + `link-local`), exclusive tunnel DNS (`resolvectl` `~.`), and observed exit country.
+- **4-Pill Leak Integrity Bar**: Unprivileged audit verifying IPv4 tunnel route (`ip -j route get 1.1.1.1`), IPv6 trap (`::/0` + `link-local`), VPN DNS routing domain (`~.`) or routes to global default resolvers (`DNS global`), and observed exit country.
 - **Unprivileged Split-Tunneling & DNS Presets**: Bypass local LAN (RFC1918, with mandatory priority-5255 rules keeping CyberGhost DNS `10.0.0.242`/`10.0.0.243` inside the tunnel), Tailscale (`100.64.0.0/10` → table 52), Docker (`172.17.0.0/16`), or custom IPv4 CIDRs while keeping IPv6 trapped. Choose CyberGhost, Quad9, Mullvad, or Cloudflare tunnel DNS.
 - **Named Profiles & Drop Guard**: Switch between *Dev / Tailscale*, *Cafe Strict*, and *Fast Local* in one click. Optional Drop Guard overlay (`WlrLayer.Overlay`, non-focus-stealing) alerts immediately on unexpected drops or failed audits.
 - **Keyboard & IPC**: `t` toggle · `/` country search · `n` hop IP · `c` copy IP · `h` mask details · `r` audit/recheck · `esc` close. IPC via `omarchy-shell miguel.cyberghost <toggle|connect|disconnect|hop|audit|palette>`.

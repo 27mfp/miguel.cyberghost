@@ -22,6 +22,10 @@ TestCase {
     property string nmPermission: "yes"
     property bool connected: false
     property bool connecting: false
+    property bool cancelling: false
+    property bool committing: false
+    property var pendingSwitch: null
+    function confirmSwitch() { lastConnectCountry = pendingSwitch.country; pendingSwitch = null }
     property bool disconnecting: false
     property bool busy: false
     property bool regBusy: false
@@ -124,6 +128,9 @@ TestCase {
   }
 
   function init() {
+    vpn.statusUnknown = false
+    vpn.connecting = false
+    vpn.committing = false
     vpn.connected = false
     vpn.hideDetails = false
     vpn.ipConsentRequired = false
@@ -177,6 +184,21 @@ TestCase {
     mouseClick(findChild(dash, "confirmOffTunnelIpBtn"))
     compare(vpn.ipInfoCalls, 1)
     compare(vpn.lastIpAllowOffTunnel, true)
+  }
+
+  function test_globalDnsDoesNotClaimExclusiveRoutingDomain() {
+    vpn.connected = true
+    var dash = createTemporaryObject(factory, this, {width: 320})
+    const dns = findChild(dash, "auditPillDns")
+    compare(dns.label, "DNS ~.")
+    vpn.integrityAudit = {dns: {ok: true, mode: "global"}}
+    compare(dns.label, "DNS global")
+    dash.goTo("settings")
+    verify(findChild(dash, "globalDnsNotice").visible)
+    dash.goBack()
+    verify(dns.verified)
+    vpn.integrityAudit = {dns: {ok: false, mode: "unknown"}}
+    verify(!dns.verified && dns.failed)
   }
 
   function test_connectedShowsSparklineAuditNeutralExitAndPrivacyMask() {
@@ -274,6 +296,55 @@ TestCase {
     vpn.ipConsentRequired = true
     compare(findChild(dash, "summaryCompactIp").text, "Check off-VPN?")
     verify(findChild(dash, "confirmOffTunnelIpBtn").visible)
+  }
+
+  function test_switchNeedsExplicitConfirmation() {
+    vpn.connected = true
+    vpn.pendingSwitch = {country: "PT", request: 12}
+    var dash = createTemporaryObject(factory, this)
+    verify(findChild(dash, "switchNotice").visible)
+    verify(findChild(dash, "keepVpn").activeFocusOnTab)
+    verify(findChild(dash, "retrySwitch").activeFocusOnTab)
+    findChild(dash, "keepVpn").clicked()
+    verify(!findChild(dash, "switchNotice").visible)
+    compare(vpn.lastConnectCountry, "")
+    vpn.pendingSwitch = {country: "NL", request: 13, rejected: true}
+    const warning = findChild(dash, "switchWarning").text
+    verify(warning.indexOf("refused") >= 0 && warning.indexOf("outside the VPN") >= 0)
+    findChild(dash, "retrySwitch").clicked()
+    compare(vpn.lastConnectCountry, "NL")
+  }
+
+  function test_compactHeaderAndUncertainStatus() {
+    vpn.connected = true
+    const dash = createTemporaryObject(factory, this, {width: 288})
+    const status = findChild(dash, "vpnHeaderStatus")
+    const actions = findChild(dash, "vpnHeaderActions")
+    tryVerify(function() { return status.mapToItem(actions, status.width, 0).x <= 0 })
+    vpn.hideDetails = true
+    verify(findChild(dash, "mapStatusText").text.indexOf("#") === -1)
+    vpn.statusUnknown = true
+    compare(dash.headerPillText, "Status unknown")
+    compare(findChild(dash, "mapStatusText").text, "Status unknown")
+    verify(!findChild(dash, "auditPillDns").verified)
+  }
+
+  function test_switchShowsDestinationInsteadOfCurrentExit() {
+    vpn.connected = true
+    vpn.connecting = true
+    vpn.country = "DE"
+    const dash = createTemporaryObject(factory, this)
+    compare(findChild(dash, "mapStatusText").text, "Connecting… → DE")
+    vpn.country = "ES"
+  }
+
+  function test_cancelIsKeyboardAccessibleDuringPreparation() {
+    vpn.connecting = true
+    const dash = createTemporaryObject(factory, this)
+    const cancel = findChild(dash, "cancelConnection")
+    verify(cancel.visible && cancel.activeFocusOnTab)
+    vpn.committing = true
+    verify(!cancel.visible)
   }
 
   function test_settingsSubViewNavigation() {

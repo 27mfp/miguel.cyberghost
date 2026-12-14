@@ -1,10 +1,45 @@
 """Backend vendor regression tests."""
 
+import sys
+import time
+from concurrent.futures import CancelledError
 from unittest import mock
 
+import pytest
 from runner_support import load_runner
 
 runner = load_runner()
+
+
+@pytest.mark.parametrize("close_pipes", [True, False])
+def test_cancel_stalled_vendor_inventory(close_pipes):
+    real_run = runner.run_bounded
+    script = "import time,os; " + ("os.close(1); os.close(2); " if close_pipes else "") + "time.sleep(5)"
+
+    def stalled(argv, **kwargs):
+        return real_run([sys.executable, "-c", script], **kwargs)
+
+    checkpoint = mock.Mock(side_effect=[None, CancelledError()])
+    with (
+        mock.patch.object(runner, "system_binary", return_value="/usr/bin/cyberghostvpn"),
+        mock.patch.object(runner, "run_bounded", side_effect=stalled),
+        pytest.raises(CancelledError),
+    ):
+        start = time.monotonic()
+        runner.select_native_candidates("PT", checkpoint=checkpoint)
+    assert time.monotonic() - start < 1.5
+
+
+@pytest.mark.parametrize(("switching", "budget"), [(True, 1), (False, 5)])
+def test_optional_inventory_budget_during_switch(switching, budget):
+    with (
+        mock.patch.object(runner, "system_binary", return_value="/usr/bin/cyberghostvpn"),
+        mock.patch.object(runner, "run_bounded", side_effect=runner.subprocess.TimeoutExpired("vendor", budget)) as run,
+        mock.patch.object(runner, "live_server_inventory", return_value=["lisbon-s405-i19"]),
+    ):
+        _, candidates = runner.select_native_candidates("PT", switching=switching)
+    assert run.call_args.kwargs["timeout"] == budget
+    assert candidates == ["lisbon-s405-i19.cg-dialup.net"]
 
 
 def test_server_inventory_uses_real_city_instances_and_sorts_load():

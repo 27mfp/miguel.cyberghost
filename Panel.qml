@@ -33,7 +33,7 @@ Panel {
     if (!cyberghost || !cyberghost.setupDone)
       return false
     const key = (event.text || "").toLowerCase()
-    if (key === "t" && !cyberghost.busy && !cyberghost.statusUnknown) {
+    if (key === "t" && (cyberghost.connecting || (!cyberghost.busy && !cyberghost.statusUnknown))) {
       cyberghost.toggle()
       return true
     }
@@ -120,6 +120,22 @@ Panel {
         interactive: contentHeight > height
         clip: true
         QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
+
+        Connections {
+          target: viewport.Window.window
+          function onActiveFocusItemChanged() {
+            const item = viewport.Window.window.activeFocusItem
+            if (!item || !viewport.interactive) return
+            let ancestor = item
+            while (ancestor && ancestor !== dash) ancestor = ancestor.parent
+            if (!ancestor) return
+            const top = item.mapToItem(dash, 0, 0).y
+            const bottom = top + item.height
+            if (top < viewport.contentY) viewport.contentY = Math.max(0, top - Style.space(8))
+            else if (bottom > viewport.contentY + viewport.height)
+              viewport.contentY = Math.min(viewport.contentHeight - viewport.height, bottom - viewport.height + Style.space(8))
+          }
+        }
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
