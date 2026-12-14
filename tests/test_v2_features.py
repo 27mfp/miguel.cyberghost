@@ -129,6 +129,16 @@ def test_hedged_addkey_races_second_candidate_when_first_is_slow():
     assert time.monotonic() - started < 0.8
 
 
+@pytest.mark.parametrize("status", [200, 429, 503])
+def test_invalid_or_failed_provider_response_does_not_offer_teardown(status):
+    with mock.patch.object(runner, "api_get", return_value=runner.HttpResponse(status, {}, b"{}")):
+        with pytest.raises(RuntimeError) as failure:
+            runner.exchange_wireguard_key(
+                ["lisbon-s401-i01.cg-dialup.net"], SAMPLE_PUB, "tok", "sec", "PT", time.monotonic() + 5
+            )
+    assert type(failure.value) is RuntimeError
+
+
 @pytest.mark.parametrize("second_status", [200, 403])
 def test_hedged_auth_rejection_waits_only_for_inflight_peer(second_status):
     second_started = threading.Event()

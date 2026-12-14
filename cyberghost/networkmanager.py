@@ -129,6 +129,21 @@ def nm_active_state():
     return ""
 
 
+def nm_activation_path() -> str:
+    """The active instance, not the profile UUID reused across reconnects."""
+    try:
+        result = nmcli(["-t", "-f", "UUID,STATE,ACTIVE-PATH", "connection", "show", "--active"], timeout=5)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return ""
+    if result.returncode != 0:
+        return ""
+    prefix = f"{connection_uuid()}:activated:"
+    paths = [line[len(prefix) :] for line in result.stdout.splitlines() if line.startswith(prefix)]
+    if len(paths) == 1 and re.fullmatch(r"/org/freedesktop/NetworkManager/ActiveConnection/[0-9]+", paths[0]):
+        return paths[0]
+    return ""
+
+
 def nm_profile_exists():
     result = nmcli(["-t", "-f", "UUID", "connection", "show"], timeout=5)
     if result.returncode != 0:
@@ -168,15 +183,22 @@ def legacy_tunnel_active(ip_binary):
     return _interface_state(ip_binary) is True and not nm_state_or_none()
 
 
-def nm_remove_profile(ip_binary):
+def nm_remove_profile(ip_binary, *, activation_path=""):
     """Deactivate and delete our profile; return only verified residual problems."""
     target = connection_uuid()
     problems = []
     for verb, timeout in (("down", 20), ("delete", 10)):
         try:
-            result = nmcli(["connection", verb, "uuid", target], timeout=timeout)
+            if activation_path and verb == "down":
+                result = nmcli(["connection", "down", "apath", activation_path], timeout=timeout)
+                if result.returncode != 0 or nm_active_state():
+                    return ["The VPN session changed or could not be deactivated."]
+            else:
+                result = nmcli(["connection", verb, "uuid", target], timeout=timeout)
         except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
             problems.append(f"nmcli connection {verb} failed: {clean_command_error(exc)}")
+            if activation_path:
+                return problems
             continue
         if result.returncode not in (0, NMCLI_NOT_FOUND):
             problems.append(clean_command_error(result.stderr or result.stdout, f"nmcli connection {verb} failed"))
@@ -347,10 +369,12 @@ def nm_activate(profile_args, private_key, ip_binary, deadline, *, persist=False
     target = connection_uuid()
     key = validate_wireguard_key(private_key)
     save_cmd = "save persistent" if persist else "save temporary"
+    created = False
     try:
         added = nmcli(profile_args, timeout=15)
         if added.returncode != 0:
             raise RuntimeError(clean_command_error(added.stderr or added.stdout, "Could not create the VPN connection"))
+        created = True
         # Private key goes ONLY via scriptable stdin editor, never argv or disk.
         keyed = nmcli(
             ["connection", "edit", "uuid", target],
@@ -372,7 +396,9 @@ def nm_activate(profile_args, private_key, ip_binary, deadline, *, persist=False
         if nm_active_state() != "activated" or _interface_state(ip_binary) is not True:
             raise RuntimeError("NetworkManager reported success but the CyberGhost interface is not active")
     except (OperationCancelled, OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
-        problems = nm_remove_profile(ip_binary)
+        # A failed add can mean another client already owns this UUID. CLI
+        # SIGTERM can also interrupt a successful add before nmcli returns.
+        problems = nm_remove_profile(ip_binary) if created or isinstance(exc, OperationCancelled) else []
         message = clean_command_error(exc, "WireGuard activation failed")
         if problems:
             message += f"; rollback incomplete: {'; '.join(problems)}"
@@ -395,14 +421,14 @@ def connect(
     dns_preset="cyberghost",
     custom_dns=None,
     persist=False,
-    _interrupt=False,
+    _retry_activation="",
     _checkpoint=None,
 ):
     """Roll back cancellation through the entire connection publication boundary."""
     replacement = {"started": False}
     extra_kwargs = {}
-    if _interrupt:
-        extra_kwargs["_interrupt"] = True
+    if _retry_activation:
+        extra_kwargs["_retry_activation"] = _retry_activation
     if _checkpoint:
         extra_kwargs["_checkpoint"] = _checkpoint
     if nospy_only:
@@ -450,7 +476,7 @@ def _connect(
     dns_preset="cyberghost",
     custom_dns=None,
     persist=False,
-    _interrupt=False,
+    _retry_activation="",
     _checkpoint=None,
 ):
     """Negotiate a CyberGhost peer and activate it as an NM WireGuard connection."""
@@ -471,24 +497,23 @@ def _connect(
     priv_key, pub_key = generate_wireguard_keys()
 
     def remove_current():
-        replacement["started"] = True
-        problems = nm_remove_profile(ip_binary)
+        problems = nm_remove_profile(ip_binary, activation_path=_retry_activation)
         if problems:
             raise RuntimeError("Cannot replace the existing CyberGhost connection: " + "; ".join(problems))
 
-    if _interrupt:
+    if _retry_activation:
         validate_country_code(country_code)
         if server:
             validate_server_selector(server)
         validate_split_cidrs(custom_cidrs)
         resolve_dns_servers({}, dns_preset, custom_dns)
-        if nm_active_state() != "activated":
+        if nm_activation_path() != _retry_activation:
             raise RuntimeError("The active VPN changed. Check its status before retrying.")
         if _checkpoint:
             _checkpoint("removing")
         remove_current()
     if _checkpoint:
-        _checkpoint("removed" if _interrupt else "preparing")
+        _checkpoint("removed" if _retry_activation else "preparing")
     checkpoints = {"checkpoint": _checkpoint} if _checkpoint else {}
     cc, candidates = select_native_candidates(
         country_code,
@@ -525,10 +550,13 @@ def _connect(
         persist=persist,
     )
 
+    if _retry_activation and (nm_profile_exists() or _interface_state(ip_binary) is not False):
+        raise RuntimeError("The VPN session changed during retry. Check its status before continuing.")
     if _checkpoint:
         _checkpoint("commit")
-    if not _interrupt:
+    if not _retry_activation:
         remove_current()
+    replacement["started"] = True
     nm_activate(profile_args, priv_key, ip_binary, deadline, persist=persist)
 
     print("VPN connection established.")

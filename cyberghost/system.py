@@ -107,8 +107,9 @@ def run_bounded(
                 buffers[key.data].extend(chunk)
 
         while True:
+            interval = wait_slice()
             try:
-                exit_code = process.wait(timeout=wait_slice())
+                exit_code = process.wait(timeout=interval)
                 break
             except subprocess.TimeoutExpired:
                 if not checkpoint:

@@ -47,6 +47,7 @@ from cyberghost.networkmanager import (  # noqa: E402
     interface_counters,
     interface_operstate,
     logout,
+    nm_activation_path,
     run_integrity_audit,
     status_dict,
 )
@@ -108,7 +109,8 @@ class CyberGhostDaemon:
         self._connect_request: Any = None
         self._cancel_requested = False
         self._committing = False
-        self._switch_offer: dict[str, Any] | None = None
+        self._switch_offer: tuple[dict[str, Any], str] | None = None
+        self._owned_activation = ""
         self._cached_ip_info: dict[str, Any] | None = None
         self._last_audit: dict[str, Any] | None = None
         self._last_ssid: str = ""
@@ -326,6 +328,7 @@ class CyberGhostDaemon:
                 self._expect_disconnect = False
                 self._connected_at = 0.0
                 self._active_server = ""
+                self._owned_activation = ""
                 invalidated_gen = self._invalidate_session_locked()
             elif not was_connected and now_connected:
                 transitioned = True
@@ -589,6 +592,9 @@ class CyberGhostDaemon:
                 )
                 if accepted:
                     self._cancel_requested = True
+                elif self._switch_offer and self._switch_offer[0]["id"] == raw_cmd.get("request"):
+                    self._switch_offer = None
+                    accepted = True
             self._reply(req_id, accepted, action=op)
             return True
 
@@ -602,11 +608,12 @@ class CyberGhostDaemon:
                 if self._connect_request is not None:
                     self._reply(req_id, False, error="A connection is already in progress.")
                     return True
+                retry_path = ""
                 if interrupt:
-                    if not offer or offer.get("id") != raw_cmd.get("request") or not self._connected:
+                    if not offer or offer[0].get("id") != raw_cmd.get("request") or not self._connected:
                         self._reply(req_id, False, error="The VPN session changed. Try again.")
                         return True
-                    raw_cmd = offer
+                    raw_cmd, retry_path = offer
                 self._switch_offer = None
                 self._connect_request = req_id
                 self._cancel_requested = False
@@ -630,6 +637,7 @@ class CyberGhostDaemon:
 
             def run_connect():
                 nonlocal start_gen
+                original_path = ""
                 try:
                     country = str(raw_cmd.get("country") or "PT")
                     city = raw_cmd.get("city") or None
@@ -647,16 +655,19 @@ class CyberGhostDaemon:
                     with self._state_lock:
                         if interrupt and start_gen != self._session_gen:
                             raise RuntimeError("The VPN session changed. Try again.")
+                        was_connected = self._connected
                         exclude = [self._active_server] if (rotate and self._active_server) else None
                         start_gen = self._invalidate_session_locked()
                     self._emit_ip_cleared(start_gen)
 
                     with lifecycle_lock():
+                        if was_connected and not interrupt:
+                            original_path = nm_activation_path()
                         with contextlib.redirect_stdout(io.StringIO()):
                             checkpoint()
                             res = connect(
                                 country_code=country,
-                                _interrupt=interrupt,
+                                _retry_activation=retry_path,
                                 _checkpoint=checkpoint,
                                 server_type="traffic",
                                 city=city,
@@ -672,8 +683,10 @@ class CyberGhostDaemon:
                                 persist=persist,
                             )
 
+                        activated_path = nm_activation_path()
                     with self._state_lock:
                         self._connect_request = None
+                        self._owned_activation = activated_path
                         self._connected = True
                         self._expect_disconnect = False
                         self._active_country = res.get("country", country)
@@ -688,22 +701,25 @@ class CyberGhostDaemon:
                 except Exception as exc:
                     try:
                         status = self._reconcile_status(trigger="connect_failed")
+                        same_activation = bool(original_path and nm_activation_path() == original_path)
                     except (OSError, RuntimeError, subprocess.TimeoutExpired):
                         status = {}
+                        same_activation = False
                     with self._state_lock:
                         self._connect_request = None
                         self._expect_disconnect = False
                         code = getattr(exc, "code", "")
-                        rejected = isinstance(exc, KeyExchangeRejected) and bool(self._active_server)
+                        rejected = isinstance(exc, KeyExchangeRejected) and self._owned_activation == original_path
                         if self._cancel_requested:
                             code = "cancelled"
                         elif (
                             (isinstance(exc, EndpointUnavailable) or rejected)
+                            and same_activation
                             and not interrupt
                             and status.get("state") == "activated"
                             and self._session_gen == start_gen
                         ):
-                            self._switch_offer = raw_cmd.copy()
+                            self._switch_offer = (raw_cmd.copy(), original_path)
                             code = "switch_rejected" if rejected else "switch_confirmation"
                     self._reply(
                         req_id,

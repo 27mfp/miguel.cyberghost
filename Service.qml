@@ -488,6 +488,7 @@ Item {
     dropGuardVisible = false
     _connectId = _sendDaemon(op, params, function(res) {
       if (res.id !== _connectId) return
+      const wasCancelling = cancelling
       _connectId = -1
       committing = false
       cancelling = false
@@ -500,6 +501,7 @@ Item {
           return
         }
         const rejected = res.code === "switch_rejected"
+        if (wasCancelling && (rejected || res.code === "switch_confirmation")) return
         if ((res.code === "switch_confirmation" || rejected) && connected && !statusUnknown && !legacyTunnel && country === targetCode) {
           pendingSwitch = { request: res.id, country: targetCode, rejected: rejected }
           return

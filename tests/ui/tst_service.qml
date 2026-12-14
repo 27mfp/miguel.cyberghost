@@ -157,6 +157,17 @@ TestCase {
     compare(parsedWrites(proc).pop().id, confirmed.id)
   }
 
+  function test_lateOfferAfterCancellationIsIgnored() {
+    const svc = createTemporaryObject(factory, this)
+    svc.setupDone = true
+    svc.connected = true
+    svc.connectTo("NL")
+    const id = svc._connectId
+    svc.cancelConnect()
+    svc._handleDaemonLine(JSON.stringify({type: "response", id: id, ok: false, code: "switch_confirmation"}))
+    verify(!svc.pendingSwitch && !svc.busy && !svc.cancelling)
+  }
+
   function test_namedProfilesConfigureRoutingAndDns() {
     var svc = createTemporaryObject(factory, this)
     svc.applyProfile("cafe-strict", false)

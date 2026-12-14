@@ -5,6 +5,7 @@ import sys
 import time
 from unittest import mock
 
+import pytest
 from runner_support import SAMPLE_PRIV, SAMPLE_PUB, load_runner
 
 runner = load_runner()
@@ -195,12 +196,14 @@ def test_run_bounded_timeout_kills_child_and_does_not_block_on_stdin():
         pass
 
 
-def test_run_bounded_timeout_after_child_closes_output_streams():
+@pytest.mark.parametrize("checkpoint", [None, lambda: None])
+def test_run_bounded_timeout_after_child_closes_output_streams(checkpoint):
     started = time.monotonic()
     try:
         runner.run_bounded(
             [sys.executable, "-c", "import os,time; os.close(1); os.close(2); time.sleep(2)"],
             timeout=0.1,
+            checkpoint=checkpoint,
         )
         raise AssertionError("Expected subprocess timeout after output streams closed")
     except runner.subprocess.TimeoutExpired:

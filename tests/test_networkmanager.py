@@ -35,6 +35,8 @@ class FakeNetworkManager:
             self.inputs.append(input_data)
         if args[:3] == ["-t", "-f", "RUNNING"]:
             return completed(0, "running\n" if self.running else "stopped\n")
+        if args[:3] == ["-t", "-f", "UUID,STATE,ACTIVE-PATH"]:
+            return completed(0, f"{UUID}:{self.state}:{ACTIVATION}\n")
         if args[:5] == ["-t", "-f", "UUID,STATE", "connection", "show"]:
             return completed(0, f"{UUID}:{self.state}\n" if self.state else "other-uuid:activated\n")
         if args[:5] == ["-t", "-f", "UUID", "connection", "show"]:
@@ -188,7 +190,15 @@ def test_activation_sends_the_key_only_on_stdin():
     assert nm.state == "activated"
 
 
-@pytest.mark.parametrize("failure", ["add", "edit", "up"])
+def test_add_conflict_preserves_external_profile():
+    nm = FakeNetworkManager(fail={"add"})
+    nm.profile, nm.state, nm.link = True, "activated", True
+    with pytest.raises(RuntimeError):
+        with_nm(nm, runner.nm_activate, profile_args(), SAMPLE_PRIV, "/usr/bin/ip", runner.time.monotonic() + 60)
+    assert nm.profile and nm.link and len(nm.calls) == 1
+
+
+@pytest.mark.parametrize("failure", ["edit", "up"])
 def test_activation_failure_rolls_back_the_profile(failure):
     nm = FakeNetworkManager(fail={failure})
     with pytest.raises(RuntimeError):
@@ -289,11 +299,17 @@ def test_cancel_before_commit_preserves_current_tunnel():
     assert ["connection", "down", "uuid", UUID] not in nm.calls
 
 
+ACTIVATION = "/org/freedesktop/NetworkManager/ActiveConnection/7"
+
+
 def test_confirmed_retry_validates_before_removing_and_removes_only_once():
     nm = FakeNetworkManager()
     nm.profile, nm.state, nm.link = True, "activated", True
     with pytest.raises(ValueError):
-        native_connect(nm, _interrupt=True, dns_preset="custom", custom_dns=["invalid"])
+        native_connect(nm, _retry_activation=ACTIVATION, dns_preset="custom", custom_dns=["invalid"])
+    with pytest.raises(RuntimeError, match="active VPN changed"):
+        native_connect(nm, _retry_activation=ACTIVATION + "1")
+    assert not any(call[0] == "connection" for call in nm.calls)
     assert nm.state == "activated"
     with mock.patch.object(runner, "select_native_candidates", return_value=("PT", ["lisbon-s405-i19"])) as select:
 
@@ -302,9 +318,35 @@ def test_confirmed_retry_validates_before_removing_and_removes_only_once():
             return select.return_value
 
         select.side_effect = after_teardown
-        native_connect(nm, _interrupt=True)
-    assert nm.calls.count(["connection", "down", "uuid", UUID]) == 1
+        native_connect(nm, _retry_activation=ACTIVATION)
+    assert nm.calls.count(["connection", "down", "apath", ACTIVATION]) == 1
     assert nm.state == "activated"
+
+
+def test_retry_preserves_reconnection_during_selection():
+    nm = FakeNetworkManager()
+    nm.profile, nm.state, nm.link = True, "activated", True
+
+    def reconnect(*args, **kwargs):
+        nm.profile, nm.state, nm.link = True, "activated", True
+        return "PT", ["lisbon-s405-i19"]
+
+    with mock.patch.object(runner, "select_native_candidates", side_effect=reconnect):
+        with pytest.raises(RuntimeError, match="session changed during retry"):
+            native_connect(nm, _retry_activation=ACTIVATION)
+    assert nm.profile and nm.link
+    assert not any(call[:2] == ["connection", "add"] for call in nm.calls)
+    assert nm.calls.count(["connection", "delete", "uuid", UUID]) == 1
+
+
+def test_retry_does_not_delete_profile_when_activation_disappears():
+    nm = FakeNetworkManager()
+    nm.profile, nm.state, nm.link = True, "activated", True
+    nm.fail.add("down")
+    with pytest.raises(RuntimeError, match="session changed"):
+        native_connect(nm, _retry_activation=ACTIVATION)
+    assert nm.profile and nm.link
+    assert ["connection", "delete", "uuid", UUID] not in nm.calls
 
 
 def test_connect_refuses_as_root():

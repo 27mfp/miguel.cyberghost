@@ -7,6 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 
+ACTIVATION = "/org/freedesktop/NetworkManager/ActiveConnection/7"
+
 
 @pytest.fixture
 def panel(monkeypatch):
@@ -19,6 +21,7 @@ def panel(monkeypatch):
     service._active_country = "GB"
     monkeypatch.setattr(daemon, "lifecycle_lock", nullcontext)
     monkeypatch.setattr(daemon, "active_wifi_ssid", lambda: "")
+    monkeypatch.setattr(daemon, "nm_activation_path", lambda: ACTIVATION)
     monkeypatch.setattr(daemon, "status_dict", lambda: {"connected": True, "state": "activated"})
     monkeypatch.setattr(daemon.threading.Thread, "start", lambda thread: thread.run())
     monkeypatch.setattr(service, "_run_local_audit", Mock())
@@ -38,16 +41,33 @@ def test_confirmation_reuses_original_request_once(panel):
     service, connect, send = panel
     assert send(1, "connect", country="NL", city="Amsterdam")["code"] == "switch_confirmation"
     assert service._active_country == "GB"
-    assert not connect.call_args.kwargs["_interrupt"]
+    assert not connect.call_args.kwargs["_retry_activation"]
     assert not send(2, "retry_switch", request=99)["ok"]
     connect.side_effect = None
     connect.return_value = {"country": "NL"}
     assert send(3, "retry_switch", request=1, country="ES")["ok"]
-    assert connect.call_args.kwargs["_interrupt"]
+    assert connect.call_args.kwargs["_retry_activation"] == ACTIVATION
     assert connect.call_args.kwargs["country_code"] == "NL"
     assert connect.call_args.kwargs["city"] == "Amsterdam"
     assert not send(4, "retry_switch", request=1)["ok"]
     assert connect.call_count == 2
+
+
+def test_cancel_after_failure_revokes_offer(panel):
+    _, connect, send = panel
+    assert send(1, "connect", country="NL")["code"] == "switch_confirmation"
+    assert send(2, "cancel_connect", request=1)["ok"]
+    assert not send(3, "retry_switch", request=1)["ok"]
+    assert connect.call_count == 1
+
+
+def test_replacement_during_preparation_cannot_offer_retry(panel, monkeypatch):
+    import cyberghost_daemon as daemon
+
+    _, _, send = panel
+    monkeypatch.setattr(daemon, "nm_activation_path", Mock(side_effect=[ACTIVATION, ACTIVATION + "1"]))
+    assert not send(1, "connect", country="NL")["code"]
+    assert not send(2, "retry_switch", request=1)["ok"]
 
 
 def test_session_change_invalidates_offer(panel):
@@ -73,10 +93,11 @@ def test_rejected_exchange_requires_a_tunnel_established_here_and_never_reprompt
     connect.side_effect = daemon.KeyExchangeRejected("Authentication failed")
     assert not send(1, "connect", country="NL")["code"]
     service._active_server = "london-s401-i1"
+    service._owned_activation = ACTIVATION
     assert send(2, "connect", country="NL")["code"] == "switch_rejected"
-    assert not connect.call_args.kwargs["_interrupt"]
+    assert not connect.call_args.kwargs["_retry_activation"]
     assert not send(3, "retry_switch", request=2)["code"]
-    assert connect.call_args.kwargs["_interrupt"]
+    assert connect.call_args.kwargs["_retry_activation"] == ACTIVATION
     assert not send(4, "retry_switch", request=3)["ok"]
 
 

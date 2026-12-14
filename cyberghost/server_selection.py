@@ -437,6 +437,6 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
             err += f" ({last_error_msg})"
         if last_error_msg and re.search(r"TLS|certificate|hostname|SSL", last_error_msg, re.I):
             err += " Check your system clock, CA certificates and network, then retry or refresh with Link account."
-            raise RuntimeError(err)
-        raise EndpointUnavailable(err)
+        # Only failed reachability probes establish endpoint unavailability.
+        raise RuntimeError(err)
     return addkey_data, connected_host
