@@ -73,6 +73,8 @@ Item {
   function clearPassword() {
     setupCard.clearPassword()
     settingsView.clearPassword()
+    const account = recovery.item as AccountSection
+    if (account) account.clearPassword()
   }
   function copyIp() {
     if (!service || !service.publicIp || service.hideDetails) return
@@ -367,11 +369,32 @@ Item {
 
     // ---- Status / Error Notice (only when needed) --------------------------
     StatusNotice {
-      visible: root.service.setupDone && (root.service.lastError !== "" || root.service.statusUnknown || root.service.legacyTunnel)
+      visible: root.service.setupDone && message !== "" && !recovery.active
+      onRelinkRequested: root.goTo("relink")
       width: parent.width
       service: root.service
       foreground: root.foreground
       fontFamily: root.fontFamily
+    }
+
+    Loader {
+      id: recovery
+      objectName: "sessionRecovery"
+      width: parent.width
+      active: root.activeSection === "relink"
+      visible: active
+      readonly property bool recovered: !root.service.sessionRevoked
+      onRecoveredChanged: if (active && recovered) root.goBack()
+      sourceComponent: AccountSection {
+        service: root.service
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        onRelinkingChanged: if (!relinking && recovery.active) root.goBack()
+      }
+      onLoaded: {
+        const account = item as AccountSection
+        if (account) account.relinking = true
+      }
     }
 
     // ---- Settings & Routing Sub-View (`⚙`) ---------------------------------

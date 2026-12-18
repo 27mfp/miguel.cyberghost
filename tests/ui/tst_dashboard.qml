@@ -36,6 +36,8 @@ TestCase {
     property string syncProgress: ""
     property string accountName: "miguel@omarchy.org"
     property string accountSource: "native"
+    property bool sessionRevoked: false
+    property bool endpointUnavailable: false
     property string serverList: "live"
     property string lastError: ""
     property string setupMsg: ""
@@ -128,6 +130,7 @@ TestCase {
   }
 
   function init() {
+    vpn.sessionRevoked = false
     vpn.statusUnknown = false
     vpn.connecting = false
     vpn.committing = false
@@ -345,6 +348,31 @@ TestCase {
     verify(cancel.visible && cancel.activeFocusOnTab)
     vpn.committing = true
     verify(!cancel.visible)
+  }
+
+  function test_revokedSessionOpensRelinkAndClearsAfterRecovery() {
+    var dash = createTemporaryObject(factory, this)
+    var banner = findChild(dash, "statusBanner")
+    vpn.lastError = "No reachable servers"
+    vpn.endpointUnavailable = true
+    verify(!banner.offerRelink)
+    vpn.sessionRevoked = true
+    verify(banner.visible && banner.message.indexOf("2101") >= 0)
+    findChild(banner, "statusRecheck").clicked()
+    compare(dash.activeSection, "relink")
+    var cancel = findChild(findChild(dash, "sessionRecovery"), "accountRelinkCancel")
+    verify(cancel.visible)
+    cancel.clicked()
+    compare(dash.activeSection, "")
+    verify(banner.visible)
+    findChild(banner, "statusRecheck").clicked()
+    vpn.endpointUnavailable = false
+    vpn.lastError = "Disconnect failed"
+    vpn.sessionRevoked = false
+    compare(banner.message, "Disconnect failed")
+    vpn.lastError = ""
+    compare(dash.activeSection, "")
+    verify(!banner.visible)
   }
 
   function test_settingsSubViewNavigation() {

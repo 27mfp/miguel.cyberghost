@@ -121,6 +121,8 @@ Plugin.Panel {
       sample.actionStatus = ""
       sample.lastError = name === "error" ? "Could not reach the VPN server. Your connection was not changed." : ""
       sample.serverList = name === "relink" ? "probe" : "live"
+      sample.sessionRevoked = name === "revoked"
+      if (sample.sessionRevoked) sample.serverList = "probe"
       sample.hideDetails = name === "private"
       sample.setCountry("PT")
       sample.rxRate = name === "sampling" ? -1 : 505036.8
@@ -192,6 +194,7 @@ Plugin.Panel {
     property string accountName: "user@example.com"
     property string accountSource: "native"
     property string serverList: "live"
+    property bool sessionRevoked: false
     property bool syncingServers: false
     property string syncProgress: ""
     property bool depsBusy: false
