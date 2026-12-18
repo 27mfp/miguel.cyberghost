@@ -6,6 +6,7 @@
 - **Exit IP privacy:** Stop automatic off-tunnel lookups. Bind exit IP checks to the VPN interface and ask before checking outside the tunnel when that route cannot be enforced.
 - **DNS checks:** Distinguish VPN link DNS from system-wide DNS and check whether global resolvers are routed through the tunnel. This checks routes, not every application's DNS behavior.
 - **Account linking:** Fix a duplicate response field that could prevent the daemon from reporting successful registration. Thanks to @GeorgeRodgers for #21.
+- **Favourites:** Keep pinned countries across restarts, including an intentionally empty list. Thanks to @GeorgeRodgers for #20.
 - **Panel:** Show the requested country while switching, clear previous audit indicators at activation, and improve keyboard navigation, privacy masking and compact layouts.
 
 ## 2.0.0 — 2026-12-07
