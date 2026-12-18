@@ -14,7 +14,22 @@ Panel {
   ipcTarget: "miguel.cyberghost"
   manageIpc: false
 
-  required property var cyberghost
+  // The service is injected by the bar as `cyberghost`, but the popup is built
+  // with Loader.setSource(), whose properties are a one-off snapshot: when the
+  // panel loads before the singleton service exists, its cyberghost stays null
+  // and KeyboardPanel's `open` never becomes true, leaving the bar icon inert.
+  // Derive it from the host bar instead, so it appears whenever bar/shell do.
+  property var cyberghost: null
+  Binding {
+    target: root
+    property: "cyberghost"
+    // Strictly boolean: a bar without a service registry must not leave `when`
+    // holding undefined, which Qt would keep as the previous value.
+    when: !!root.bar && !!root.bar.shell && typeof root.bar.shell.serviceFor === "function"
+    value: root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function"
+      ? root.bar.shell.serviceFor("miguel.cyberghost")
+      : null
+  }
   property var anchorItem: null
   property var hostWidget: null
   property real preferredContentWidth: 420
