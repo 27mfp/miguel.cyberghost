@@ -56,6 +56,7 @@ from cyberghost.server_data import (  # noqa: E402
     clear_memory_caches,
     known_country_inventory,
     live_server_inventory,
+    session_revoked,
     session_usable,
 )
 from cyberghost.server_selection import EndpointUnavailable, KeyExchangeRejected, probe_favorite_countries  # noqa: E402
@@ -559,7 +560,9 @@ class CyberGhostDaemon:
                         "cities": [],
                         "nospy_count": 0,
                     }
-                    inv["relink_required"] = relink_required
+                    jwt = (session or {}).get("jwt", "")
+                    inv["session_revoked"] = session_revoked(jwt)
+                    inv["relink_required"] = relink_required or inv["session_revoked"]
                     self._reply(req_id, True, inventory=inv)
                 except Exception as exc:
                     self._reply(req_id, False, error=clean_command_error(exc))
@@ -726,6 +729,7 @@ class CyberGhostDaemon:
                         False,
                         action="connect",
                         error=clean_command_error(exc),
+                        endpoint_unavailable=isinstance(exc, EndpointUnavailable),
                         code=code,
                         statusUnknown=not status,
                     )

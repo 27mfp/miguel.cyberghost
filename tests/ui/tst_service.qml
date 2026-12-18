@@ -270,6 +270,32 @@ TestCase {
     verify(svc.ipConsentRequired)
   }
 
+  function test_onlyConfirmedRevocationPromptsRelink() {
+    var svc = createTemporaryObject(factory, this)
+    var proc = findDaemonProc(svc)
+    function reply(fields) {
+      var writes = parsedWrites(proc)
+      fields.id = writes[writes.length - 1].id
+      fields.type = "response"
+      fields.ok = true
+      svc._handleDaemonLine(JSON.stringify(fields))
+    }
+    svc.refreshServers()
+    reply({ inventory: { relink_required: true } })
+    verify(!svc.sessionRevoked)
+    svc.refreshServers()
+    reply({ inventory: { relink_required: true, session_revoked: true } })
+    verify(svc.sessionRevoked)
+    svc.refreshServers()
+    var delayedId = parsedWrites(proc).pop().id
+    svc.registerAccount("test", "dummy")
+    reply({ onboarding: { credentials: true, server_list: "live" } })
+    verify(!svc.sessionRevoked)
+    svc._handleDaemonLine(JSON.stringify({ type: "response", id: delayedId, ok: true,
+      inventory: { session_revoked: true } }))
+    verify(!svc.sessionRevoked)
+  }
+
   function test_restoringFavouritesWaitsForPanelOpen() {
     var svc = createTemporaryObject(factory, this)
     var proc = findDaemonProc(svc)
