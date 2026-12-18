@@ -308,3 +308,112 @@ def test_rate_limited_api_falls_back_to_probing():
 )
 def test_numbers_from_the_api(value, expected):
     assert runner._number(value) == expected
+
+
+from cyberghost.server_selection import EndpointUnavailable  # noqa: E402
+
+
+def _patch_selection(monkeypatch, *, known, last_good=None, usable=True, reachable=None):
+    """Patch the selection inputs on both the facade and the module.
+
+    The facade re-exports the backend names, so tests here patch `runner`;
+    the module object is patched too, so the behaviour does not depend on the
+    compat indirection. `reachable` maps the probe call index (0-based) to the
+    hosts that call returns.
+    """
+    import cyberghost.server_selection as module
+
+    calls = {"probe": [], "reachable": [], "budgets": []}
+
+    def set_attr(name, value):
+        for target in (runner, module):
+            if hasattr(target, name):
+                monkeypatch.setattr(target, name, value, raising=False)
+
+    set_attr("known_servers", lambda cc: list(known))
+    set_attr("live_server_inventory", lambda cc, session, detailed=False: None)
+    set_attr("session_usable", lambda jwt: usable)
+    set_attr("last_good_server", (lambda cc: last_good) if last_good is not None else (lambda cc: None))
+    set_attr("DIALUP_CITY_MAP", {"GB": "london"})
+
+    def fake_reachable(hosts, budget=None, grace=None, checkpoint=None):
+        index = len(calls["reachable"])
+        calls["probe"].append(list(hosts))
+        calls["reachable"].append(list(hosts))
+        calls["budgets"].append(budget)
+        return list((reachable or {}).get(index, []))
+
+    set_attr("reachable_endpoints", fake_reachable)
+    return calls
+
+
+def test_last_good_is_probed_explicitly_first(monkeypatch):
+    """The stored last-good endpoint is probed on its own before any sampling."""
+    known = ["london-s411-i10", "london-s411-i01", "london-s411-i02"]
+    calls = _patch_selection(
+        monkeypatch,
+        known=known,
+        last_good="london-s411-i10",
+        usable=False,
+        reachable={},
+    )
+
+    with pytest.raises(EndpointUnavailable):
+        runner.select_native_candidates("GB", session={}, deadline=None)
+
+    assert calls["probe"][0] == ["london-s411-i10.cg-dialup.net"]
+    probed = [host for hosts in calls["probe"] for host in hosts]
+    assert probed.count("london-s411-i10.cg-dialup.net") == 1
+
+
+def test_probe_retry_removes_tried_names_from_the_sample_input(monkeypatch):
+    """A name that failed once must not be probed again."""
+    known = ["london-s411-i10", "london-s411-i01", "london-s411-i02"]
+    calls = _patch_selection(
+        monkeypatch,
+        known=known,
+        usable=False,
+        reachable={1: ["london-s411-i01.cg-dialup.net"]},
+    )
+
+    _, candidates = runner.select_native_candidates("GB", session={}, deadline=None)
+
+    assert candidates == ["london-s411-i01.cg-dialup.net"]
+    assert len(calls["reachable"]) == 2
+    probed = [host for hosts in calls["probe"] for host in hosts]
+    assert len(probed) == len(set(probed))
+
+
+def test_probe_retry_is_bounded_by_the_connect_deadline(monkeypatch):
+    """Probe budgets shrink towards the remaining connection deadline."""
+    known = [f"london-s411-i{number:02d}" for number in range(1, 12)]
+    calls = _patch_selection(monkeypatch, known=known, usable=False, reachable={})
+
+    deadline = time.monotonic() + 1.2
+    with pytest.raises(EndpointUnavailable):
+        runner.select_native_candidates("GB", session={}, deadline=deadline)
+
+    assert calls["budgets"]
+    assert all(budget is not None and 0 < budget <= 1.2 for budget in calls["budgets"])
+
+
+def test_expired_session_gives_neutral_guidance(monkeypatch):
+    """A merely expired JWT is not evidence of a 2101 rejection."""
+    expired = "e30.e30.sig"
+    _patch_selection(monkeypatch, known=["london-s411-i01"], usable=False, reachable={})
+
+    with pytest.raises(EndpointUnavailable, match=r"Try another country") as excinfo:
+        runner.select_native_candidates("GB", session={"jwt": expired}, deadline=None)
+    assert "2101" not in str(excinfo.value)
+
+
+def test_confirmed_rejection_names_the_relink_fix(monkeypatch):
+    """A 2101 rejection recorded by reject_session is reported as such."""
+    rejected_jwt = "e30.e30.sig"
+    _patch_selection(monkeypatch, known=["london-s411-i01"], usable=False, reachable={})
+    monkeypatch.setattr(runner, "session_rejected", lambda jwt: jwt == rejected_jwt, raising=False)
+    monkeypatch.setattr(runner, "known_servers", lambda cc: ["london-s411-i01"], raising=False)
+
+    with pytest.raises(EndpointUnavailable, match=r"relink your account") as excinfo:
+        runner.select_native_candidates("GB", session={"jwt": rejected_jwt}, deadline=None)
+    assert "2101" in str(excinfo.value)

@@ -227,6 +227,70 @@ def _build_country_cache_entry(names, detailed=None):
     return entry
 
 
+def last_good_path():
+    """Path of the per-country last-connected-server record, inside the cache dir."""
+    return os.path.join(os.path.dirname(server_cache_path()), "lastgood.json")
+
+
+def _read_last_good():
+    """Validated last-good mapping; missing or invalid data is treated as a miss."""
+    path = last_good_path()
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    clean: dict[str, str] = {}
+    for country, server in data.items():
+        if isinstance(country, str) and isinstance(server, str) and country and server:
+            clean[country] = server
+    return clean
+
+
+def remember_last_good(country_code, server):
+    """Remember the server that last connected for a country, for session-less fallback."""
+    try:
+        country = validate_country_code(country_code)
+        name = str(server).removesuffix(".cg-dialup.net")
+        if not name:
+            return
+        path = last_good_path()
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with _CACHE_LOCK:
+            state = _read_last_good()
+            state[country] = name
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".lg_")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            os.replace(tmp, path)
+    except (OSError, ValueError):
+        # A cache failure must never turn a successful connection into a failure.
+        pass
+
+
+def last_good_server(country_code):
+    """The server that last connected for this country, or None."""
+    try:
+        country = validate_country_code(country_code)
+    except ValueError:
+        return None
+    with _CACHE_LOCK:
+        state = _read_last_good()
+    return state.get(country)
+
+
+def session_rejected(jwt):
+    """True when CyberGhost refused this exact session (a 2101 answer was recorded)."""
+    if not jwt:
+        return False
+    try:
+        return _read_server_list(_sync_state_path()).get("rejected_session") == _session_fingerprint(jwt)
+    except (OSError, ValueError):
+        return False
+
+
 def remember_servers(country_code, names, detailed=None):
     """Best-effort: keep the latest live list and metadata so later fallbacks stay current."""
     path = server_cache_path()
