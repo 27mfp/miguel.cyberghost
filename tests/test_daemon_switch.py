@@ -146,3 +146,18 @@ def test_failed_retry_reconciles_disconnected_status_without_another_prompt(pane
     assert not reply["ok"] and not reply["code"]
     assert not service._connected
     assert not send(3, "retry_switch", request=2)["ok"]
+
+
+def test_inventory_reports_a_revocation_detected_during_refresh(panel, monkeypatch):
+    import cyberghost_daemon as daemon
+
+    _, _, send = panel
+    refresh = Mock()
+    monkeypatch.setattr(daemon, "load_account", lambda _: {"jwt": "synthetic"})
+    monkeypatch.setattr(daemon, "known_country_inventory", lambda _: None)
+    monkeypatch.setattr(daemon, "session_usable", lambda _: True)
+    monkeypatch.setattr(daemon, "live_server_inventory", refresh)
+    monkeypatch.setattr(daemon, "session_revoked", lambda jwt: jwt == "synthetic" and refresh.called)
+    assert not send(1, "servers", country="PT")["inventory"]["session_revoked"]
+    inventory = send(2, "servers", country="PT", refresh=True)["inventory"]
+    assert inventory["session_revoked"] and inventory["relink_required"]

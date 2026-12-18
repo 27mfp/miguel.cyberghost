@@ -61,12 +61,16 @@ Item {
   property string setupCardState: "ready"
   property string accountName: ""
   property string accountSource: "native"
+  property bool sessionRevoked: false
+  property int _inventoryGeneration: 0
   property string serverList: "live"
   property bool readyCli: false
   property bool cliConfigured: false
   property bool legacyTunnel: false
   property string setupMsg: ""
   property string lastError: ""
+  property bool endpointUnavailable: false
+  onLastErrorChanged: endpointUnavailable = false
   property string statusProbeError: ""
   property string actionStatus: ""
 
@@ -314,6 +318,10 @@ Item {
     readyNm = !!info.nm
     nmPermission = String(info.nm_permission || "")
     readyCreds = !!info.credentials
+    if (!readyCreds) {
+      _inventoryGeneration++
+      sessionRevoked = false
+    }
     accountName = String(info.account || "")
     accountSource = String(info.account_source || "native")
     serverList = String(info.server_list || "probe")
@@ -504,6 +512,7 @@ Item {
       cancelling = false
       busy = false
       connecting = false
+      if (panelOpen && res.code !== "cancelled") refreshServers()
       if (!res.ok) {
         if (res.statusUnknown) statusUnknown = true
         if (res.code === "cancelled") {
@@ -517,6 +526,7 @@ Item {
           return
         }
         lastError = res.error || "Connection failed"
+        endpointUnavailable = !!res.endpoint_unavailable
       } else {
         activeCountry = res.country || targetCode
         activeServer = String(res.server || "").replace(/\.cg-dialup\.net$/, "")
@@ -606,8 +616,10 @@ Item {
   }
 
   function refreshServers(forceRefresh) {
+    const generation = ++_inventoryGeneration
     _sendDaemon("servers", { country: country, refresh: !!forceRefresh }, function(res) {
-      if (res.ok && res.inventory) {
+      if (generation === _inventoryGeneration && res.ok && res.inventory) {
+        sessionRevoked = !!res.inventory.session_revoked
         countryInventory = res.inventory
         if (res.inventory.relink_required) serverList = "probe"
       }
@@ -631,6 +643,9 @@ Item {
       busy = false
       if (res.ok) {
         setupMsg = ""
+        _inventoryGeneration++
+        if (sessionRevoked && endpointUnavailable) lastError = ""
+        sessionRevoked = false
         if (res.onboarding) _applyOnboarding(res.onboarding)
       } else {
         setupMsg = res.error || "Could not link CyberGhost account."

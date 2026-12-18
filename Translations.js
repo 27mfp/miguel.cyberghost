@@ -2,6 +2,8 @@
 
 // Localized UI strings owned by the plugin (English canonical fallback + pt-PT).
 var en = {
+  "notice.revoked": "Session revoked (2101). Relink your account to refresh the server list.",
+  "notice.relink": "Relink",
   "redesign.favorites.add": "Pin %1 to quick bar",
   "redesign.favorites.remove": "Unpin %1 from quick bar",
   "redesign.settings.hideDetails": "Hide connection details",
@@ -87,6 +89,8 @@ var ptPT = {
   "redesign.settings.hideDetails": "Ocultar detalhes da ligação",
   "redesign.settings.privacyHint": "Oculta o IP, a localização, o fornecedor e o nome da conta.",
   "account.relinkHint": "As ligações continuam a funcionar com servidores em cache. Volta a associar para atualizar a carga em tempo real.",
+  "notice.revoked": "Sessão revogada (2101). Volta a associar a conta para atualizar os servidores.",
+  "notice.relink": "Associar",
   "account.relinkAction": "Voltar a associar conta",
   "account.cancelRelink": "Cancelar associação",
   "account.heading": "CONTA",
