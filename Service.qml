@@ -114,7 +114,8 @@ Item {
   property int activeServerLoad: -1
 
   // Favorites (≤5 shown in single-row quick pills)
-  property var favoriteCountries: ["ES", "PT", "NL", "CH", "RO"]
+  readonly property var defaultFavoriteCountries: ["ES", "PT", "NL", "CH", "RO"]
+  property var favoriteCountries: defaultFavoriteCountries
   property var recentCountries: []
 
   // Routing, Profiles & Preferences
@@ -177,6 +178,14 @@ Item {
     if (s.autoConnectUntrustedWifi !== undefined) autoConnectUntrustedWifi = !!s.autoConnectUntrustedWifi
     if (s.trustedSsids !== undefined) trustedSsids = String(s.trustedSsids)
     if (s.hyprlandRules !== undefined) hyprlandRules = String(s.hyprlandRules)
+    // An explicitly saved empty list is honoured; a missing setting puts the
+    // shipped defaults back, because a restart would start from them.
+    if (Array.isArray(s.favoriteCountries)) {
+      favoriteCountries = s.favoriteCountries
+      probeFavorites()
+    } else {
+      favoriteCountries = defaultFavoriteCountries
+    }
   }
   onSettingsChanged: applySettings(settings)
 
@@ -232,10 +241,12 @@ Item {
     var idx = favoriteCountries.indexOf(norm)
     if (idx >= 0) {
       favoriteCountries = favoriteCountries.filter(function(item) { return item !== norm })
+      settingChanged("favoriteCountries", favoriteCountries)
       return true
     }
     if (favoriteCountries.length >= 6) return false
     favoriteCountries = favoriteCountries.concat([norm])
+    settingChanged("favoriteCountries", favoriteCountries)
     probeFavorites()
     return true
   }
