@@ -30,6 +30,7 @@ from .constants import (
 )
 from .credentials import load_account, user_config_path, validate_user_config_path
 from .http_pool import HttpError, InterfaceBindError, default_pool, probe_interface_bind
+from .server_data import remember_last_good
 from .server_selection import exchange_wireguard_key, select_native_candidates
 from .system import OperationCancelled, clean_command_error, invoking_user, run_bounded, system_binary
 from .validation import (
@@ -524,6 +525,7 @@ def _connect(
         nospy_only=nospy_only,
         exclude_servers=exclude_servers,
         switching=bool(_checkpoint and interface_operstate()),
+        deadline=deadline,
         **checkpoints,
     )
     if _checkpoint:
@@ -561,6 +563,7 @@ def _connect(
 
     print("VPN connection established.")
     print(f"Connected to {cc} via {connected_host} (IP: {server_ip})")
+    remember_last_good(cc, connected_host)
     return {
         "backend": "networkmanager",
         "country": cc,
