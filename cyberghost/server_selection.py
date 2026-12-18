@@ -21,7 +21,16 @@ from .constants import (
     MAX_NATIVE_CANDIDATES,
 )
 from .http_pool import HttpError
-from .server_data import extract_city_slug, is_nospy, known_servers, live_server_inventory, probe_sample, session_usable
+from .server_data import (
+    extract_city_slug,
+    is_nospy,
+    known_servers,
+    last_good_server,
+    live_server_inventory,
+    probe_sample,
+    session_rejected,
+    session_usable,
+)
 from .system import clean_command_error, response_json
 from .transport import api_get
 from .validation import validate_country_code, validate_endpoint_host, validate_server_selector
@@ -50,6 +59,7 @@ def select_native_candidates(
     exclude_servers=None,
     checkpoint=None,
     switching=False,
+    deadline=None,
 ):
     """Select validated, bounded native WireGuard endpoint candidates.
 
@@ -104,6 +114,7 @@ def select_native_candidates(
         candidates = _filter_list(live_servers)
     else:
         reachable = []
+        tried: set[str] = set()
         if checkpoint:
             checkpoint()
         known = known_servers(cc)
@@ -112,22 +123,66 @@ def select_native_candidates(
         if known:
             known_filtered = _filter_list(known)
             if known_filtered:
-                sample = probe_sample(known_filtered, nospy_only=nospy_only)
-                reachable = reachable_endpoints([f"{name}.cg-dialup.net" for name in sample], **probe_options)
+                probe_budget = _probe_budget(deadline)
+                budget_kwargs = {"budget": probe_budget} if probe_budget is not None else {}
+                # The endpoint that last connected for this country is probed
+                # explicitly first, outside the random sampler: the sampler
+                # shuffles its queues, so list order would not guarantee it. It
+                # must still be eligible after filters and exclusions, and a
+                # failed probe is not retried.
+                last_good = last_good_server(cc)
+                if last_good in known_filtered:
+                    tried.add(last_good)
+                    reachable = reachable_endpoints([f"{last_good}.cg-dialup.net"], **budget_kwargs, **probe_options)
+                else:
+                    reachable = []
+                # One random sample can land entirely on instance numbers whose
+                # records no longer resolve, and the low numbers rot first.
+                # Further fresh samples are taken from the untried names while
+                # the connection deadline allows.
+                for _ in range(3):
+                    remaining_pool = [name for name in known_filtered if name not in tried]
+                    if not remaining_pool or (probe_budget is not None and probe_budget <= 0):
+                        break
+                    pool = [name for name in probe_sample(remaining_pool, nospy_only=nospy_only) if name not in tried]
+                    if not pool:
+                        break
+                    tried.update(pool)
+                    probe_budget = _probe_budget(deadline)
+                    budget_kwargs = {"budget": probe_budget} if probe_budget is not None else {}
+                    reachable = reachable_endpoints(
+                        [f"{name}.cg-dialup.net" for name in pool], **budget_kwargs, **probe_options
+                    )
+                    if reachable:
+                        break
         if not reachable:
             prefix = f"nospy{city_slug}" if nospy_only else city_slug
             pool = [
                 f"{prefix}-s{rack}-i{idx}.cg-dialup.net"
                 for rack in DIALUP_RACKS
                 for idx in DIALUP_INSTANCES
-                if f"{prefix}-s{rack}-i{idx}" not in excluded
+                if f"{prefix}-s{rack}-i{idx}" not in excluded and f"{prefix}-s{rack}-i{idx}" not in tried
             ]
             if not pool:
                 pool = [
-                    f"{city_slug}-s{rack}-i{idx}.cg-dialup.net" for rack in DIALUP_RACKS for idx in DIALUP_INSTANCES
+                    f"{city_slug}-s{rack}-i{idx}.cg-dialup.net"
+                    for rack in DIALUP_RACKS
+                    for idx in DIALUP_INSTANCES
+                    if f"{city_slug}-s{rack}-i{idx}" not in tried
                 ]
-            reachable = reachable_endpoints(pool, **probe_options)
+            rack_budget = _probe_budget(deadline)
+            if rack_budget is not None and rack_budget <= 0:
+                reachable = []
+            else:
+                rack_kwargs = {"budget": rack_budget} if rack_budget is not None else {}
+                reachable = reachable_endpoints(pool, **rack_kwargs, **probe_options)
         if not reachable:
+            jwt = (session or {}).get("jwt", "") if isinstance(session, dict) else ""
+            if session_rejected(jwt):
+                raise EndpointUnavailable(
+                    f"No reachable CyberGhost servers found for {cc}: CyberGhost refused the stored session "
+                    "(error 2101) — relink your account to restore the live server list."
+                )
             raise EndpointUnavailable(f"No reachable CyberGhost servers found for {cc}. Try another country.")
         candidates = [host[: -len(".cg-dialup.net")] for host in reachable]
 
@@ -160,6 +215,16 @@ def _probe_worker(host, output):
         output.send(_probe_endpoint(host))
     finally:
         output.close()
+
+
+def _probe_budget(deadline):
+    """Remaining probe budget bounded by the connect deadline; None keeps the default."""
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.5:
+        return 0.0
+    return min(ENDPOINT_PROBE_BUDGET_SECONDS, remaining - 0.25)
 
 
 def reachable_endpoints_with_rtt(
