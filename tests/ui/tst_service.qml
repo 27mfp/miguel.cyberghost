@@ -270,6 +270,22 @@ TestCase {
     verify(svc.ipConsentRequired)
   }
 
+  function test_restoringFavouritesWaitsForPanelOpen() {
+    var svc = createTemporaryObject(factory, this)
+    var proc = findDaemonProc(svc)
+    verify(proc !== null && proc.running)
+    svc.settings = { favoriteCountries: ["GB"] }
+    svc.settings = { favoriteCountries: ["GB"], hideDetails: true }
+    compare(svc.favoriteCountries.length, 1)
+    compare(svc.favoriteCountries[0], "GB")
+    verify(!parsedWrites(proc).some(function(m) { return m.op === "probe_favorites" }))
+
+    svc.setPanelOpen(true)
+    var probes = parsedWrites(proc).filter(function(m) { return m.op === "probe_favorites" })
+    compare(probes.length, 1)
+    compare(probes[0].countries[0], "GB")
+  }
+
   function test_favouriteCountriesRoundTrip() {
     var svc = createTemporaryObject(factory, this)
     verify(svc !== null)
@@ -301,8 +317,9 @@ TestCase {
     compare(last[1].length, 0)
 
     // Restart simulation: an explicitly saved empty list stays empty.
-    svc.applySettings({ favoriteCountries: [] })
-    compare(svc.favoriteCountries.length, 0)
+    var restarted = createTemporaryObject(factory, this)
+    restarted.settings = { favoriteCountries: last[1] }
+    compare(restarted.favoriteCountries.length, 0)
 
     // A missing setting keeps the shipped defaults.
     svc.applySettings({})

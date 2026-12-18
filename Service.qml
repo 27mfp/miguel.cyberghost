@@ -182,7 +182,6 @@ Item {
     // shipped defaults back, because a restart would start from them.
     if (Array.isArray(s.favoriteCountries)) {
       favoriteCountries = s.favoriteCountries
-      probeFavorites()
     } else {
       favoriteCountries = defaultFavoriteCountries
     }
