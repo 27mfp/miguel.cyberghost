@@ -11,6 +11,10 @@ Rectangle {
   id: root
 
   required property var service
+  signal relinkRequested()
+  readonly property bool offerRelink: !!(service && service.sessionRevoked && service.accountSource === "native"
+    && (!service.lastError || service.endpointUnavailable)
+    && !service.statusUnknown && !service.legacyTunnel && !service.tunnelStale)
   property color foreground: Commons.Color.foreground
   property string fontFamily: Style.font.family
 
@@ -19,12 +23,13 @@ Rectangle {
     if (!service) return ""
     if (service.statusUnknown) return service.statusProbeError || Translations.t("notice.unknown", uiLanguage)
     if (service.legacyTunnel) return Translations.t("notice.legacy", uiLanguage)
+    if (offerRelink) return Translations.t("notice.revoked", uiLanguage)
     if (service.lastError !== "") return Translations.message(service.lastError, uiLanguage)
     if (service.tunnelStale) return Translations.t("notice.noTraffic", uiLanguage, Math.max(1, Math.floor((service.rxIdleSec || 60) / 60)))
     return ""
   }
   readonly property bool isRecoverable: !!(service && (service.statusUnknown || service.legacyTunnel || service.tunnelStale))
-  readonly property bool isDismissable: !!(service && !service.statusUnknown && !service.legacyTunnel && service.lastError !== "")
+  readonly property bool isDismissable: !offerRelink && !!(service && !service.statusUnknown && !service.legacyTunnel && service.lastError !== "")
 
   objectName: "statusBanner"
   visible: message !== ""
@@ -60,16 +65,16 @@ Rectangle {
       id: recheckBtn
       objectName: "statusRecheck"
       focusable: true
-      visible: root.isRecoverable && !root.isDismissable
+      visible: root.offerRelink || (root.isRecoverable && !root.isDismissable)
       enabled: !(root.service && root.service.busy)
       anchors.verticalCenter: parent.verticalCenter
-      text: "Recheck"
+      text: root.offerRelink ? Translations.t("notice.relink", root.uiLanguage) : "Recheck"
       fontSize: Style.font.caption
       horizontalPadding: Style.space(6)
       verticalPadding: Style.space(3)
       foreground: root.foreground
       fontFamily: root.fontFamily
-      onClicked: root.service.recheck()
+      onClicked: root.offerRelink ? root.relinkRequested() : root.service.recheck()
     }
 
     Button {

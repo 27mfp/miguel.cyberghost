@@ -273,3 +273,18 @@ def test_a_live_lookup_refreshes_the_cache(account):
     with mock.patch.object(runner, "api_request", side_effect=[LOCATION, response(200, rows("Travnik-S402-i10"))]):
         assert runner.live_server_inventory("BA", account) == ["travnik-s402-i10"]
     assert runner.known_servers("BA") == ["travnik-s402-i10"]
+
+
+@pytest.mark.parametrize("endpoint", ["account", "inventory"])
+@pytest.mark.parametrize("body, revoked", [({}, False), ({"error_code": 2101}, True), ({"error_code": 2102}, False)])
+def test_revocation_requires_matching_session_and_vendor_code(account, endpoint, body, revoked):
+    replies = [response(401, body)]
+    if endpoint == "inventory":
+        replies.insert(0, LOCATION)
+    with mock.patch.object(runner, "api_request", side_effect=replies):
+        assert runner.live_server_inventory("PT", account) is None
+    assert not runner.session_usable(account["jwt"])
+    assert runner.session_revoked(account["jwt"]) is revoked
+    assert not runner.session_revoked("")
+    assert not runner.session_revoked(jwt(exp=1))
+    assert not runner.session_revoked(jwt(exp=3_000_000_000))

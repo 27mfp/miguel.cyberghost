@@ -73,6 +73,7 @@ Item {
   function clearPassword() {
     setupCard.clearPassword()
     settingsView.clearPassword()
+    recovery.clearPassword()
   }
   function copyIp() {
     if (!service || !service.publicIp || service.hideDetails) return
@@ -367,11 +368,29 @@ Item {
 
     // ---- Status / Error Notice (only when needed) --------------------------
     StatusNotice {
-      visible: root.service.setupDone && (root.service.lastError !== "" || root.service.statusUnknown || root.service.legacyTunnel)
+      visible: root.service.setupDone && message !== "" && !recovery.visible
+      onRelinkRequested: {
+        root.goTo("relink")
+        recovery.relinking = true
+      }
       width: parent.width
       service: root.service
       foreground: root.foreground
       fontFamily: root.fontFamily
+    }
+
+    // Mount directly for older Qt versions. AccountSection loads the form on demand.
+    AccountSection {
+      id: recovery
+      objectName: "sessionRecovery"
+      width: parent.width
+      visible: root.activeSection === "relink"
+      readonly property bool recovered: !root.service.sessionRevoked
+      onRecoveredChanged: if (visible && recovered) root.goBack()
+      service: root.service
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      onRelinkingChanged: if (!relinking && root.activeSection === "relink") root.goBack()
     }
 
     // ---- Settings & Routing Sub-View (`⚙`) ---------------------------------

@@ -307,7 +307,15 @@ def _session_fingerprint(jwt):
     return hashlib.sha256(jwt.encode("utf-8")).hexdigest()[:32]
 
 
-def reject_session(jwt):
+def session_revoked(jwt):
+    """Only an explicit provider code for this token warrants the recovery banner."""
+    if not jwt:
+        return False
+    state = _read_server_list(_sync_state_path())
+    return state.get("rejection_code") == 2101 and state.get("rejected_session") == _session_fingerprint(jwt)
+
+
+def reject_session(jwt, response=None):
     """Remember that CyberGhost refused this token (401), even without an exp."""
     global _ACCOUNT_LOCATION_CACHE
     with _CACHE_LOCK:
@@ -317,6 +325,12 @@ def reject_session(jwt):
         state = _read_server_list(path)
         state = dict(state)
         state["rejected_session"] = _session_fingerprint(jwt)
+        state.pop("rejection_code", None)
+        try:
+            if response_json(response).get("error_code") in (2101, "2101"):
+                state["rejection_code"] = 2101
+        except RuntimeError:
+            pass  # A non-JSON 401 still invalidates the session.
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             "w", dir=os.path.dirname(path), delete=False, prefix=".sync_", encoding="utf-8"
@@ -378,7 +392,7 @@ def account_location_status(jwt, use_cache=False):
         "GET", "/my/account?fields=(id,location)&language=en", jwt=jwt, budget=LIVE_INVENTORY_BUDGET_SECONDS
     )
     if res.status_code == 401:
-        reject_session(jwt)
+        reject_session(jwt, res)
     if res.status_code != 200:
         return res.status_code, None
     data = response_json(res)
@@ -463,6 +477,8 @@ def fetch_country_servers_detailed(country_code, jwt, where):
     res = api_request(
         "GET", path, jwt=jwt, budget=LIVE_INVENTORY_BUDGET_SECONDS, max_bytes=MAX_INVENTORY_RESPONSE_BYTES
     )
+    if res.status_code == 401:
+        reject_session(jwt, res)
     if res.status_code != 200:
         return res.status_code, None
     try:
@@ -506,8 +522,6 @@ def live_server_inventory(country_code, session, detailed=False):
     except (OSError, RuntimeError, ValueError) as exc:
         sys.stderr.write(f"Live server list unavailable: {clean_command_error(exc)}\n")
         return None
-    if status_code == 401:
-        reject_session(jwt)
     if names is None:
         sys.stderr.write(f"Live server list unavailable (HTTP {status_code}); probing servers instead.\n")
         return None
@@ -606,8 +620,6 @@ def sync_servers(country_codes=None, pace=SYNC_PACE_SECONDS, refresh=SYNC_REFRES
                 status_code, detailed = None, None
             if status_code in (401, 429):
                 remember_servers_batch(pending_batch)
-                if status_code == 401:
-                    reject_session(jwt)
                 _block_sync(SYNC_BACKOFF_SECONDS[status_code], time.time())
                 return result(synced, failed, len(todo) - index, f"HTTP {status_code}")
             if detailed is None:
