@@ -8,4 +8,4 @@ pytest>=9.2.0,<10; python_version >= "3.10"
 pytest-cov>=7.1.0,<8
 requests>=2.31; python_version < "3.10"
 requests>=2.34.2; python_version >= "3.10"
-ruff==0.17.7
+ruff==0.17.8
