@@ -13,6 +13,8 @@ Item {
   signal started
   signal exited(int exitCode)
   function write(value) {
+    // Quickshell documents that write() does nothing while stdin is disabled.
+    if (!stdinEnabled) return
     var next = writtenLines.slice()
     next.push(String(value))
     writtenLines = next

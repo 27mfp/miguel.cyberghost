@@ -697,6 +697,7 @@ Item {
   Process {
     id: daemonProc
     command: ["/usr/bin/python3", "-I", root.daemonPath]
+    stdinEnabled: true
     running: true
     stdout: SplitParser {
       onRead: function(line) { root._handleDaemonLine(line) }
