@@ -177,9 +177,10 @@ def test_pinned_https_connection_wraps_with_canonical_server_hostname():
         timeout=2.0,
         context=fake_ctx,
     )
-    with mock.patch.object(runner.socket, "create_connection", return_value=fake_raw_sock) as dial:
+    with mock.patch.object(runner.socket, "socket", return_value=fake_raw_sock):
         conn.connect()
-    dial.assert_called_once_with(("198.51.100.10", 1337), 2.0, None)
+    fake_raw_sock.settimeout.assert_called_once_with(2.0)
+    fake_raw_sock.connect.assert_called_once_with(("198.51.100.10", 1337))
     fake_ctx.wrap_socket.assert_called_once_with(fake_raw_sock, server_hostname="lisbon-rack405.nodes.gen4.ninja")
     assert conn.sock is fake_tls_sock
 
@@ -237,3 +238,33 @@ def test_read_response_bounded_closes_and_limits_body():
     except RuntimeError as exc:
         assert "timed out" in str(exc)
     expired.close.assert_called_once_with()
+
+
+def test_ipv4_is_dialled_before_the_ipv6_the_tunnel_traps():
+    import cyberghost.http_pool as http_pool
+
+    v6 = (http_pool.socket.AF_INET6, 1, 6, "", ("2001:db8::1", 443, 0, 0))
+    v4 = (http_pool.socket.AF_INET, 1, 6, "", ("198.51.100.10", 443))
+    dialled = mock.Mock()
+    with (
+        mock.patch.object(http_pool.socket, "getaddrinfo", return_value=[v6, v4]),
+        mock.patch.object(http_pool.socket, "socket", return_value=dialled),
+    ):
+        http_pool.PinnedHTTPSConnection("api.example", context=mock.Mock())._create_socket("api.example")
+    dialled.connect.assert_called_once_with(("198.51.100.10", 443))
+
+
+def test_pooled_connections_are_dropped_when_the_tunnel_changes(monkeypatch):
+    import cyberghost.http_pool as http_pool
+
+    index = ["7"]
+    monkeypatch.setattr(http_pool, "_tunnel_index", lambda: index[0])
+    pool = http_pool.KeepAliveHTTPSPool()
+    kept = mock.Mock()
+    pool._checkin(("api.example", 443, None), kept)
+    pool._drop_stale_connections()
+    kept.close.assert_not_called()
+    index[0] = "8"  # switched country
+    pool._drop_stale_connections()
+    kept.close.assert_called_once()
+    assert not pool._pool

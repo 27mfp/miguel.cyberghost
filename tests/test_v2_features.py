@@ -57,6 +57,8 @@ def test_nm_profile_args_with_split_tunnel_preserves_full_allowed_ips_and_ipv6_t
     assert "allowed-ips=0.0.0.0/0;::/0" in pairs["wireguard.peers"]
     assert pairs["ipv4.route-table"] == str(runner.NM_SPLIT_ROUTE_TABLE)
     assert "priority 5255 to 10.0.0.242/32" in pairs["ipv4.routing-rules"]
+    # Without its own routes that table is empty and the queries fall through to the LAN.
+    assert pairs["ipv4.routes"] == "10.0.0.243/32, 10.0.0.242/32"
     assert "priority 5265 to 100.64.0.0/10 table 52" in pairs["ipv4.routing-rules"]
 
 
@@ -223,6 +225,25 @@ def test_integrity_audit_verifies_all_four_pillars():
     assert audit["exit"]["checked"] is True
     assert audit["exit"]["ok"] is True
     assert audit["exit"]["country"] == "ES"
+
+
+@pytest.mark.parametrize("route", ['[{"dev":"wlan0"}]', "", None])
+def test_integrity_audit_only_passes_vpn_dns_it_saw_inside_the_tunnel(route):
+    def run(cmd, **kwargs):
+        result = _fake_tunnel_local_run(cmd, **kwargs)
+        if cmd[-1] == "10.0.0.243":
+            if route is None:
+                raise subprocess.TimeoutExpired(cmd, 3)
+            result.stdout = route
+        return result
+
+    with (
+        mock.patch.object(runner, "system_binary", side_effect=lambda name: f"/usr/bin/{name}"),
+        mock.patch.object(runner, "run_bounded", side_effect=run),
+    ):
+        audit = runner.run_integrity_audit()
+    assert audit["dns"] == {"ok": False, "server": "10.0.0.243", "mode": "link"}
+    assert audit["ok"] is False
 
 
 def _fake_tunnel_local_run(cmd, **kwargs):

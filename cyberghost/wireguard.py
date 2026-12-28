@@ -50,6 +50,12 @@ def x25519(scalar, u_point):
     return (x2 * pow(z2, p - 2, p) % p).to_bytes(32, "little")
 
 
+def wireguard_public_key(private):
+    """Public half of a base64 private key."""
+    public = x25519(base64.b64decode(private), _X25519_BASE)
+    return validate_wireguard_key(base64.b64encode(public).decode("ascii"))
+
+
 def generate_wireguard_keys():
     """Return a fresh (private, public) WireGuard key pair as base64 strings."""
     private = _x25519_clamp(os.urandom(32))

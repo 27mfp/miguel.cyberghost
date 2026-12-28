@@ -2,11 +2,16 @@
 
 import io
 import json
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from unittest import mock
 
 import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def wait_until(condition, timeout=3.0):
@@ -113,3 +118,40 @@ def test_vendor_list_is_prepared_only_when_the_next_connect_needs_it(
     instance.handle_command({"id": 1, "op": "servers", "country": "DE"})
     wait_until(lambda: instance.reply(1) and threading.active_count() <= before)
     assert fetched.called is expected
+
+
+def test_probe_workers_answer_while_the_daemon_waits_for_commands():
+    """Forked workers used to deadlock on the stdin lock held by the command loop."""
+    script = """
+import os, threading, time
+import cyberghost_daemon as daemon
+import cyberghost.server_selection as selection
+selection._probe_endpoint = lambda host, **kwargs: (host, 0.001)
+def probe():
+    time.sleep(0.2)
+    os.write(1, f"PROBED {len(selection.reachable_endpoints(['a', 'b'], budget=2))}".encode())
+    os._exit(0)
+daemon.CyberGhostDaemon._start_gdbus_monitor = lambda self: None
+daemon.CyberGhostDaemon._initial_sync = lambda self: threading.Thread(target=probe).start()
+daemon.main()
+"""
+    child = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", script], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert child.stdout.read().endswith("PROBED 2")  # stdin stays open, as in the panel
+    finally:
+        child.kill()
+        child.communicate()
+
+
+def test_a_restarted_daemon_knows_which_server_the_tunnel_uses(service, monkeypatch, isolated_home):
+    from cyberghost.server_data import remember_last_good
+
+    daemon, instance = service
+    for country, server in (("ES", "madrid-s401-i01"), ("PT", "lisbon-s405-i01"), ("ES", "madrid-s401-i02")):
+        remember_last_good(country, server)
+    monkeypatch.setattr(daemon, "status_dict", lambda: {"connected": True, "state": "activated"})
+    instance._reconcile_status(trigger="startup")
+    status = next(msg for msg in instance.replies() if msg.get("event") == "status")
+    assert (status["active_country"], status["active_server"]) == ("ES", "madrid-s401-i02")

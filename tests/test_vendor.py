@@ -35,11 +35,12 @@ def test_optional_inventory_budget_during_switch(switching, budget):
     with (
         mock.patch.object(runner, "system_binary", return_value="/usr/bin/cyberghostvpn"),
         mock.patch.object(runner, "run_bounded", side_effect=runner.subprocess.TimeoutExpired("vendor", budget)) as run,
-        mock.patch.object(runner, "live_server_inventory", return_value=["lisbon-s405-i19"]),
+        mock.patch.object(runner, "live_server_inventory", return_value=None),
+        mock.patch.object(runner, "reachable_endpoints", side_effect=lambda hosts, **kwargs: hosts[:1]),
     ):
         _, candidates = runner.select_native_candidates("PT", switching=switching)
     assert run.call_args.kwargs["timeout"] == budget
-    assert candidates == ["lisbon-s405-i19.cg-dialup.net"]
+    assert len(candidates) == 1
 
 
 def test_server_inventory_uses_real_city_instances_and_sorts_load():
@@ -176,10 +177,11 @@ def test_a_failed_cli_is_not_asked_again_at_once():
     with (
         mock.patch.object(runner, "system_binary", return_value="/usr/bin/cyberghostvpn"),
         mock.patch.object(runner, "run_bounded", return_value=crashed) as run,
-        mock.patch.object(runner, "live_server_inventory", return_value=["lisbon-s405-i19"]),
+        mock.patch.object(runner, "live_server_inventory", return_value=None),
+        mock.patch.object(runner, "reachable_endpoints", side_effect=lambda hosts, **kwargs: hosts[:1]),
     ):
         for _ in range(3):
-            assert runner.select_native_candidates("PT")[1] == ["lisbon-s405-i19.cg-dialup.net"]
+            assert len(runner.select_native_candidates("PT")[1]) == 1
     assert run.call_count == 1
 
 

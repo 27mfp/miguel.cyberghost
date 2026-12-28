@@ -71,16 +71,23 @@ def select_native_candidates(
     selected_server = validate_server_selector(server) if server else None
     excluded = {str(item).strip().lower().removesuffix(".cg-dialup.net") for item in (exclude_servers or ()) if item}
     probe_options = {"checkpoint": checkpoint} if checkpoint else {}
-    cli_servers = []
-    if not (city or selected_server or nospy_only):
-        cli_servers = recent_servers(cc, server_type)
-        if cli_servers is None:
-            # The optional CLI often stalls inside a tunnel. Keep cold-start discovery unchanged.
-            budget = {"timeout": 1} if switching else {}
-            cli_servers = get_servers_for_country(cc, server_type, **budget, **probe_options)
-        if checkpoint:
-            checkpoint()
-    live_servers = None if selected_server or cli_servers else live_server_inventory(cc, session)
+
+    def ask_cli():
+        # The optional CLI often stalls inside a tunnel.
+        budget = {"timeout": 1} if switching else {}
+        return get_servers_for_country(cc, server_type, **budget, **probe_options)
+
+    cli_servers = [] if city or selected_server or nospy_only else recent_servers(cc, server_type)
+    live_servers = None
+    # The account's list answers long before the CLI starts, but it does not know torrent or streaming servers.
+    if cli_servers is None and server_type in ("torrent", "streaming"):
+        cli_servers = ask_cli()
+    if not (selected_server or cli_servers):
+        live_servers = live_server_inventory(cc, session)
+    if cli_servers is None and not live_servers:
+        cli_servers = ask_cli()
+    if checkpoint:
+        checkpoint()
 
     if city:
         city_slug = _slug(city)
@@ -117,9 +124,9 @@ def select_native_candidates(
         reachable = []
         tried: set[str] = set()
 
-        def probe(names):
+        def probe(names, limit=ENDPOINT_PROBE_BUDGET_SECONDS):
             tried.update(names)
-            budget = _probe_budget(deadline)
+            budget = min(limit, _probe_budget(deadline))
             if not names or budget <= 0:
                 return []
             return reachable_endpoints([f"{name}.cg-dialup.net" for name in names], budget=budget, **probe_options)
@@ -139,7 +146,8 @@ def select_native_candidates(
             and is_nospy(last_good) == bool(nospy_only)
             and (not city or _slug(extract_city_slug(last_good)) == city_slug)
         ):
-            reachable = probe([last_good])
+            # One connection attempt is all a single server needs; leave the time for the samples.
+            reachable = probe([last_good], limit=ENDPOINT_PROBE_TIMEOUT_SECONDS)
         # One sample can land entirely on names that no longer resolve.
         for _ in range(PROBE_SAMPLE_ROUNDS):
             untried = [name for name in known_filtered if name not in tried]
