@@ -15,22 +15,24 @@ Item {
   // Built on first open and then kept, as the host does.
   property Component content: null
   property bool contentRequested: false
-  readonly property Item loadedContent: contentLoader.item
-  readonly property real loadedContentHeight: contentLoader.item ? contentLoader.item.implicitHeight : 0
+  property Item loadedContent: null
+  readonly property real loadedContentHeight: loadedContent ? loadedContent.implicitHeight : 0
   visible: open
 
   function fittedContentWidth(value) { return value }
   function fittedContentHeight(value) { return value }
   function ensureContent() {
     if (content) contentRequested = true
-    return contentLoader.item
+    return loadedContent
   }
 
-  Loader {
-    id: contentLoader
+  // Qt 6.4 refuses to build a bound component in another file's Loader; createObject works everywhere.
+  readonly property bool contentActive: !!content && (open || contentRequested)
+  onContentActiveChanged: if (contentActive && !loadedContent) loadedContent = content.createObject(contentHost)
+
+  Item {
+    id: contentHost
     width: root.contentWidth
     height: root.contentHeight
-    active: !!root.content && (root.open || root.contentRequested)
-    sourceComponent: root.content
   }
 }

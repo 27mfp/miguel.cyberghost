@@ -374,7 +374,11 @@ TestCase {
 
   function test_hoveringExplainsTheControls() {
     const dash = createTemporaryObject(factory, this)
-    mouseMove(findChild(dash, "vpnPrimaryAction"), 5, 5)
+    const action = findChild(dash, "vpnPrimaryAction")
+    waitForRendering(dash)
+    // Qt 6.4 needs a second move before it reports hover.
+    mouseMove(action, 4, 4)
+    mouseMove(action, 5, 5)
     const tip = findChild(dash, "vpnPrimaryActionTip")
     tryVerify(function() { return tip.visible })
     compare(tip.text, "Connect (t)")
