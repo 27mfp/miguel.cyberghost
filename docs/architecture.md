@@ -17,20 +17,19 @@ An attempted upstream raw clock URL returned 404. We used the installed, working
 
 | File | Responsibility |
 | --- | --- |
-| `BarWidget.qml` | Bar icon, service ownership, settings persistence, IPC, and forwarding open/close/popout lifecycle to the nested panel. |
-| `Panel.qml` | Host panel lifecycle: builds `KeyboardPanel.content` on first open, keeps the service/IPC alive while closed, holds focus and Escape/Ctrl+Tab, and forwards the primary action. |
-| `VpnDashboard.qml` | Presentation-only dashboard: observed-state hero, context-aware primary action, destination picker, Quick destinations, IP utility row, and the Details/Account/Settings subviews with Back/Escape. |
-| `ConnectionStage.qml` | Quiet central visual for connecting/connected/disconnecting/unknown/legacy/stale state; never infers VPN status from the public IP. |
-| `ConnectionSummary.qml` | Compact read-only IP/transfer row with privacy masking, copy and failure feedback. |
-| `QuickDestinations.qml` | Bounded favorites and recent verified NetworkManager destinations; choosing one only changes the next destination. |
+| `BarWidget.qml` | Bar icon in four styles, clicks, tooltip, settings persistence, and forwarding open/close to the nested panel. |
+| `Panel.qml` | Host panel lifecycle: builds `KeyboardPanel.content` on first open, holds focus and Escape/Ctrl+Tab, and forwards the primary action. |
+| `VpnDashboard.qml` | Presentation-only dashboard: power switch, destination picker, favorite chips, IP row, and the Account and Routing subviews. |
+| `WorldMapHero.qml` | Vector map: observed state, clickable destinations and hover preview. |
+| `LeakVerifierBar.qml` | Route, IPv6, DNS and exit-country audit indicators. |
+| `ThroughputSparkline.qml` | Live transfer rates and totals. |
+| `SettingsRoutingView.qml` | Profiles, split tunneling, DNS preset, Wi-Fi and bar options. |
+| `CommandPalette.qml`, `DropGuardOverlay.qml` | Country/action search and the unexpected-drop alert. |
 | `StatusNotice.qml` | Shared status/error notice, shown during setup too, with **Recheck status** for connection-state problems and dismissal for operation errors. |
 | `SetupCard.qml` | One-requirement-at-a-time onboarding, completed-step summary, form validation and focus routing. |
-| `ConnectionSettings.qml` | Standalone country/advanced selector retained as a component-test surface; the dashboard owns the production destination picker. |
-| `ConnectionDetails.qml` | Observed IP/session data in a Network-panel-style grid in the Details subview (live rates and totals while connected), masking and click-to-copy. |
 | `AccountSection.qml` | Signed-in identity, relinking without logout, and two-step logout of the plugin's own login. |
-| `Service.qml` | Connection state, status/action/streaming processes, settings restoration, favorites/recents, status observation time and notifications. |
-| `SetupController.qml` | Independent dependency, account, legacy-cleanup, readiness and background-sync processes. |
-| `ServerInventory.qml` | Bounded optional inventory request with selection-key validation. |
+| `Service.qml` | Singleton service: owns the daemon, connection state, account and readiness state, options, IPC and notifications. |
+| `cyberghost_daemon.py` | Long-lived NDJSON process: NetworkManager events, telemetry and action workers. |
 | `ServiceUtils.js` | Pure normalization/readiness/inventory/result/status-sampling/GeoIP/compatibility helpers, exercised directly in Qt tests. |
 | `Translations.js` | Plugin-owned English and pt-PT strings; the caller supplies the live Omarchy language, and backend errors are never translated. |
 | `CountryRecents.js` | Strict normalization/serialization of the favorite and recent country CSVs. |
@@ -53,7 +52,7 @@ The former ~2,600-line `cyberghost_runner.py` monolith now lives in
 | `server_data.py` | Server cache, live inventory, JWT/session metadata and the paced background sync. |
 | `server_selection.py` | Candidate ordering, killable reachability probes and key exchange. |
 | `networkmanager.py` | `nmcli` lifecycle, connect/disconnect/logout, counters and `status`. |
-| `setup.py` | Native account registration and the readiness payload for the setup card. |
+| `onboarding.py` | Native account registration and the readiness payload for the setup card. |
 | `cli.py` | `argparse` surface and the JSON action envelope. |
 
 `cyberghost_runner.py` re-exports the historical module surface and forwards
@@ -67,16 +66,10 @@ module does not import it back.
 
 ### Why the QML components stay at the plugin root
 
-`Panel.qml` resolves `AccountSection`, `ConnectionSettings`, `ConnectionDetails`,
-`StatusNotice`, `SetupCard`, `SetupController`, `ServerInventory` and
-`GhostIcon` as sibling files. Moving them into `components/` would require a
-directory import in every consumer, and the tests import the repository root as
-a QML module (`import "../.." as Plugin`) to instantiate `Plugin.SetupCard` and
-`Plugin.ConnectionSettings` directly. `scripts/visual-preview.sh` and the
-visual fixture also copy root-level `*.qml` into a temporary plugin. Only
-`manifest.json` entry points must remain at the root, but the test and fixture
-tooling makes a subdirectory a breaking change for no runtime benefit, so the
-components stay where they are.
+The components resolve each other as sibling files, and the tests import the
+repository root as a QML module (`import "../.." as Plugin`).
+`scripts/visual-preview.sh` also copies root-level `*.qml` into a temporary
+plugin. A `components/` directory would break those for no runtime benefit.
 
 ### Country data
 
@@ -130,13 +123,15 @@ The tunnel is a NetworkManager WireGuard connection that the runner creates **as
 - **Probing:** endpoint DNS/TCP probes run in forked worker processes (at most 16 at a time) under a total deadline. Workers still running at the deadline are killed, so a blocked resolver cannot stall a connect. Server-cache writes are serialized with a private lock file.
 - **Account linking:** `register` takes the lifecycle lock, refuses while our profile or interface is active (or when that cannot be verified), and stores device credentials before the optional account-id lookup.
 - **Liveness:** handshake age requires `CAP_NET_ADMIN`, so status reports world-readable `/sys/class/net/cyberghost/statistics` counters. The UI warns when nothing has been received for three minutes. WireGuard rekeys every two minutes, so a live tunnel always receives.
-- **Migration:** a `cyberghost` interface that isn't our active profile is a tunnel from the pre-1.7 root helper. Status reports `backend: "legacy"`. The UI shows it as connected and disconnects it through the already-installed helper (the only remaining `pkexec` call), and the runner refuses to stack a new connection on it. `scripts/remove-legacy-helper.sh` then removes the helper and its rules.
+- **Migration:** a `cyberghost` interface that isn't our active profile is a tunnel from the pre-1.7 root helper. Status reports `backend: "legacy"`, and the runner refuses to stack a new connection on it. The plugin no longer ships anything that runs as root, so that tunnel has to be stopped outside it.
 
-The manifest declares only `bar-widget`; `BarWidget.qml` loads the nested `Panel.qml`. No extra panel kind or second Quickshell process is created. The host bar identity and anchor are forwarded, including `opened`, `closeForPopoutSwitch` and `popoutSwitchClosing`.
+The manifest declares a singleton `service` and a `bar-widget`; `BarWidget.qml` loads the nested `Panel.qml`. No extra panel kind or second Quickshell process is created. The host bar identity and anchor are forwarded, including `opened`, `closeForPopoutSwitch` and `popoutSwitchClosing`.
 
-The host creates one widget (and service) per monitor. Only the first widget in `bar.moduleWidgets()` enables the plugin IPC handler, and direct middle/right-click actions route to that same first service; refresh broadcasts to the monitor widgets. NetworkManager serializes activation of the single profile, and every action addresses it by its fixed UUID. Monitor hotplug/re-election remains a separate integration check.
+The host creates one widget per monitor and a single service, which owns the IPC handler. NetworkManager serializes activation of the single profile, and every action addresses it by its fixed UUID. Monitor hotplug remains a separate integration check.
 
-`ConnectionSettings` accepts a primary-action Component between Country and Advanced, exposing that slot's `focusTarget` to the panel. Closing explicitly closes child popups and clears an unsubmitted setup password. GeoIP requests carry the tunnel-state generation so an old result cannot describe a new connection.
+The bar lays its own left-click area over each widget. It calls the widget's `triggerPress(button)` and shows its tooltip only while `tooltipHovered` is true, so `BarWidget.qml` provides both.
+
+Closing explicitly closes child popups and clears an unsubmitted setup password. GeoIP requests carry the tunnel-state generation so an old result cannot describe a new connection.
 
 The development-only visual fixture is a separate temporary panel plugin with synthetic service data; it is not a second entry point in the production manifest.
 

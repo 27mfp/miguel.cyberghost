@@ -1,3 +1,13 @@
+# 2.0.1 — Reliability, speed and bar polish
+
+Local verification: 2026-12-28, Omarchy 4.5 / Qt 6.12.
+
+- [x] Manifest, runner and changelog agree at 2.0.1.
+- [x] Every CI gate passed locally on Python 3.10, 3.12 and 3.14, with the QML interface tests.
+- [x] Live tunnel on one laptop with a real account: connect, switch, rotate, disconnect, DNS presets, split tunneling, untrusted Wi-Fi, server faults and stalled servers.
+- [x] Real shell with synthetic data: panel states, compact width, and light and dark themes.
+- [ ] Not covered: other networks and machines, a real reboot with auto-connect on boot, multiple monitors, torrent and streaming servers.
+
 # 1.8.0 — Dashboard redesign, backend split and Omarchy 4.5 compatibility
 
 Local verification: 2026-11-24, Omarchy 4.5.0-3 / Qt 6.12.0.

@@ -30,7 +30,7 @@ OverlayWindow {
   readonly property var filteredEntries: {
     const q = String(query || "").trim().toLowerCase()
     const list = [
-      { kind: "action", id: "hop", label: "Hop IP (Rotate server & WireGuard key)", sub: "Fresh endpoint in current country", code: service ? service.country : "PT" },
+      { kind: "action", id: "hop", label: "Hop IP", sub: "Another server in the current country", code: service ? service.country : "PT" },
       { kind: "action", id: "audit", label: "Run 4-Pill Leak Integrity Audit", sub: "Verify Route, IPv6, DNS ~. and Exit IP", code: service ? service.country : "PT" },
       { kind: "action", id: "lan", label: "Toggle Local LAN Split-Tunnel Bypass", sub: "RFC1918 bypass keeping 10.0.0.242/243 in tunnel", code: "" },
       { kind: "action", id: "off", label: "Disconnect CyberGhost VPN", sub: "Tear down WireGuard tunnel cleanly", code: "" },
@@ -125,6 +125,19 @@ OverlayWindow {
           }
         }
 
+        Text {
+          visible: root.filteredEntries.length === 0
+          width: parent.width
+          text: "No matches"
+          textFormat: Text.PlainText
+          horizontalAlignment: Text.AlignHCenter
+          topPadding: Style.space(10)
+          bottomPadding: Style.space(10)
+          color: root.dim
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
         ListView {
           width: parent.width
           height: Math.min(Style.space(280), contentHeight)
@@ -136,6 +149,9 @@ OverlayWindow {
             id: palRow
             required property var modelData
             required property int index
+            Accessible.role: Accessible.Button
+            Accessible.name: modelData.label
+            Accessible.onPressAction: root.runEntry(modelData)
             width: ListView.view ? ListView.view.width : 0
             height: Style.space(38)
             radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : 0

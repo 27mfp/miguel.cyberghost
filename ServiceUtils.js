@@ -184,29 +184,31 @@ function connectResult(data, fallbackCountry) {
 function barTooltip(state) {
   var s = state || {}
   if (!s.setupDone) return "CyberGhost VPN: setup incomplete — click for steps"
-  if (s.statusUnknown) return "CyberGhost VPN: status unavailable — click to reconcile"
-  if (s.legacyTunnel) return "CyberGhost VPN: previous helper tunnel active — click to disconnect"
+  if (s.statusUnknown) return "CyberGhost VPN: status unavailable — click to recheck"
+  if (s.legacyTunnel) return "CyberGhost VPN: a tunnel this plugin does not manage is active — click for details"
   if (s.connecting) return "CyberGhost VPN: Connecting to " + String(s.countryName || "") + " (" + String(s.country || "") + ")…"
   if (s.disconnecting) return "CyberGhost VPN: Disconnecting…"
   if (s.connected) {
-    var ipPart = (!s.hideDetails && s.publicIp !== undefined && s.publicIp !== "") ? (" • " + s.publicIp) : ""
+    var ipPart = (!s.hideDetails && s.publicIp !== undefined && s.publicIp !== "") ? (" • " + String(s.publicIp).replace(/[<>&]/g, "")) : ""
     return "CyberGhost VPN: Connected" + ipPart
   }
   return "CyberGhost VPN: Disconnected (Click to open)"
 }
 
 // Same units and precision as Omarchy's network panel, so identical numbers
-// read identically across both panels. Negative means "no sample yet".
-function formatBytes(bytes) {
+// read identically across both panels. `format` is Omarchy's locale-aware
+// I18n.formatNumber when the shell has one. Negative means "no sample yet".
+function formatBytes(bytes, format) {
+  var f = format || function(value, decimals) { return value.toFixed(decimals || 0) }
   var n = Number(bytes)
   if (!isFinite(n) || n < 0) return "--"
-  if (n < 1024) return Math.round(n) + " B"
-  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB"
-  if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB"
-  return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB"
+  if (n < 1024) return f(Math.round(n)) + " B"
+  if (n < 1024 * 1024) return f(n / 1024, 1) + " KB"
+  if (n < 1024 * 1024 * 1024) return f(n / (1024 * 1024), 1) + " MB"
+  return f(n / (1024 * 1024 * 1024), 2) + " GB"
 }
 
-function formatRate(bytesPerSec) {
-  var text = formatBytes(bytesPerSec)
+function formatRate(bytesPerSec, format) {
+  var text = formatBytes(bytesPerSec, format)
   return text === "--" ? text : text + "/s"
 }

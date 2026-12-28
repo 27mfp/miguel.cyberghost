@@ -6,7 +6,7 @@ with a small Python backend; both are tested without a live VPN account.
 ## Requirements
 
 - Omarchy (the QML suite targets the installed shell's Qt version)
-- Python 3.9+ for the backend
+- Python 3.10+ for the backend
 - `ruff`, `mypy`, `pytest`, `shellcheck` (see `requirements-dev.txt`)
 - Qt 6 tools in `/usr/lib/qt6/bin` (override with `QT_BIN`)
 

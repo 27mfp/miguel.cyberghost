@@ -26,6 +26,7 @@ Item {
   implicitHeight: active ? Style.space(58) : 0
   height: implicitHeight
 
+  readonly property var formatNumber: typeof Commons.I18n !== "undefined" ? Commons.I18n.formatNumber : null
   readonly property color dim: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.62)
 
   function maxPeak() {
@@ -94,7 +95,7 @@ Item {
         }
         Text {
           objectName: "sparkRxRate"
-          text: Logic.formatRate(root.rxRate)
+          text: Logic.formatRate(root.rxRate, root.formatNumber)
           textFormat: Text.PlainText
           color: root.foreground
           font.family: root.fontFamily
@@ -104,7 +105,7 @@ Item {
         }
         Text {
           visible: root.rxBytes >= 0
-          text: "(" + Logic.formatBytes(root.rxBytes) + ")"
+          text: "(" + Logic.formatBytes(root.rxBytes, root.formatNumber) + ")"
           textFormat: Text.PlainText
           color: root.dim
           font.family: root.fontFamily
@@ -128,7 +129,7 @@ Item {
         }
         Text {
           objectName: "sparkTxRate"
-          text: Logic.formatRate(root.txRate)
+          text: Logic.formatRate(root.txRate, root.formatNumber)
           textFormat: Text.PlainText
           color: root.foreground
           font.family: root.fontFamily
@@ -138,7 +139,7 @@ Item {
         }
         Text {
           visible: root.txBytes >= 0
-          text: "(" + Logic.formatBytes(root.txBytes) + ")"
+          text: "(" + Logic.formatBytes(root.txBytes, root.formatNumber) + ")"
           textFormat: Text.PlainText
           color: root.dim
           font.family: root.fontFamily

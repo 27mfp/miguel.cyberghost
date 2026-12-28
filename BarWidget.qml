@@ -21,7 +21,30 @@ Ui.BarWidget {
   readonly property bool popoutSwitchClosing: panelLoader.item ? panelLoader.item.popoutSwitchClosing : false
   readonly property string barStyle: cyberghost ? cyberghost.barStyle : String(setting("barStyle", "pill"))
   readonly property color accentColor: cyberghost ? cyberghost.resolvedAccent : Commons.Color.accent
+  readonly property var formatNumber: typeof Commons.I18n !== "undefined" ? Commons.I18n.formatNumber : null
   readonly property color fgColor: root.bar ? root.bar.barForeground : Commons.Color.foreground
+
+  // The bar lays its own left-click area over the widget: it reads these and calls triggerPress.
+  property int heldButtons: Qt.NoButton
+  readonly property bool tooltipHovered: mouseArea.containsMouse
+  readonly property string tooltipText: cyberghost ? Logic.barTooltip(cyberghost) : ""
+
+  function triggerPress(button) {
+    hideTooltip()
+    if (button === Qt.LeftButton) togglePanel()
+    else if (cyberghost) cyberghost.toggle()
+  }
+  readonly property var tooltipHost: root.bar
+  function showTooltip() {
+    if (tooltipHost && typeof tooltipHost.showTooltip === "function") tooltipHost.showTooltip(root, tooltipText)
+  }
+  function hideTooltip() {
+    if (tooltipHost && typeof tooltipHost.hideTooltip === "function") tooltipHost.hideTooltip(root)
+  }
+  // The bar checks tooltipHovered itself, so ask only once it has changed.
+  onTooltipHoveredChanged: tooltipHovered ? showTooltip() : hideTooltip()
+  // Follow the state while the pointer rests here, but never reopen over an open panel.
+  onTooltipTextChanged: if (tooltipHovered && !opened) showTooltip()
 
   implicitWidth: widgetBtn.implicitWidth
   implicitHeight: widgetBtn.implicitHeight
@@ -110,7 +133,7 @@ Ui.BarWidget {
     var code = cyberghost.activeCountry || cyberghost.country || ""
     if (barStyle === "icon") return ""
     if (barStyle === "throughput" && cyberghost.rxRate >= 0) {
-      return code + " ↓" + Logic.formatBytes(cyberghost.rxRate).replace(" ", "")
+      return code + " ↓" + Logic.formatBytes(cyberghost.rxRate, formatNumber).replace(" ", "")
     }
     if (barStyle === "ping") {
       const rtt = cyberghost.countryRtts && cyberghost.countryRtts[code] ? cyberghost.countryRtts[code].rtt_ms : 0
@@ -135,9 +158,23 @@ Ui.BarWidget {
       ? Math.max(Style.space(28), vStack.implicitHeight + Style.space(8))
       : Math.max(Style.space(24), hRow.implicitHeight + Style.space(4))
 
+    property real pressScale: (mouseArea.pressedButtons | root.heldButtons) ? 0.9 : 1
+    Behavior on pressScale {
+      enabled: !root.reduceMotion
+      NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+    }
+
+    // Widest rate at these units, so the bar does not shift every second.
+    TextMetrics {
+      id: widestRate
+      font: barLabel.font
+      text: "MM ↓8888.8MB"
+    }
+
     // Horizontal bar layout
     Row {
       id: hRow
+      scale: widgetBtn.pressScale
       visible: !root.vertical
       anchors.centerIn: parent
       spacing: Style.space(5)
@@ -153,6 +190,9 @@ Ui.BarWidget {
       }
 
       Text {
+        id: barLabel
+        objectName: "barLabel"
+        width: root.barStyle === "throughput" ? Math.max(implicitWidth, Math.ceil(widestRate.advanceWidth)) : implicitWidth
         visible: root.barLabelText !== ""
         anchors.verticalCenter: parent.verticalCenter
         text: root.barLabelText
@@ -168,6 +208,7 @@ Ui.BarWidget {
     // Vertical bar stacked layout ([Ghost] / ES)
     Column {
       id: vStack
+      scale: widgetBtn.pressScale
       visible: root.vertical
       anchors.centerIn: parent
       spacing: Style.space(2)
@@ -200,13 +241,7 @@ Ui.BarWidget {
       hoverEnabled: true
       acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
       cursorShape: Qt.PointingHandCursor
-      onClicked: function(mouse) {
-        if (mouse.button === Qt.LeftButton) {
-          root.togglePanel()
-        } else if (root.cyberghost) {
-          root.cyberghost.toggle()
-        }
-      }
+      onClicked: function(mouse) { root.triggerPress(mouse.button) }
     }
   }
 }

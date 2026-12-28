@@ -27,6 +27,9 @@ TestCase {
       property bool vertical: false
       property var services: ({})
       property var saved: []
+      property string tooltip: ""
+      function showTooltip(target, text) { tooltip = target.tooltipHovered ? text : "" }
+      function hideTooltip(target) { tooltip = "" }
       property QtObject shell: QtObject {
         function serviceFor(id) { return host.services[id] || null }
         // Like the host: replaces the whole entry, then hands it back to the widget.
@@ -96,6 +99,35 @@ TestCase {
     widget.close()
     verify(!popup.open)
     verify(!service.panelOpen)
+  }
+
+  function test_barIconClicksAndTooltip() {
+    const bar = createTemporaryObject(barFactory, testCase)
+    widget = widgetFactory.createObject(testCase, { bar: bar })
+    widget.width = widget.implicitWidth
+    widget.height = widget.implicitHeight
+    const service = createTemporaryObject(serviceFactory, testCase)
+    publish(bar, service)
+    service.setupDone = true
+    mouseMove(widget, 5, 5)
+    tryCompare(bar, "tooltip", "CyberGhost VPN: Disconnected (Click to open)")
+    // The host's left-click area calls this; right and middle reach the widget itself.
+    widget.triggerPress(Qt.LeftButton)
+    verify(widget.opened)
+    compare(bar.tooltip, "")
+    service.connecting = true
+    compare(bar.tooltip, "")
+    service.connecting = false
+    mouseClick(widget, 5, 5)
+    verify(!widget.opened)
+    service.connected = true
+    service.activeCountry = "ES"
+    service.barStyle = "throughput"
+    service.rxRate = 1024
+    const label = findChild(widget, "barLabel")
+    const width = label.width
+    service.rxRate = 1023.9 * 1024 * 1024
+    compare(label.width, width)
   }
 
   function test_openAndCloseBeforeTheServiceLeavesItClosed() {
