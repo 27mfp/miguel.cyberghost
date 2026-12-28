@@ -83,6 +83,12 @@ Column {
         color: profileCard.isCurrent ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.16) : root.cardFill
         border.width: 1
         border.color: profileCard.isCurrent ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.50) : root.hair
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: modelData.label
+        Accessible.description: modelData.hint
+        Accessible.checkable: true
+        Accessible.checked: isCurrent
+        Accessible.onPressAction: root.service.applyProfile(modelData.id, false)
 
         Column {
           anchors.centerIn: parent
