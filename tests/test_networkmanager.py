@@ -660,6 +660,16 @@ def test_no_other_server_keeps_the_key_exchange_error(second):
     assert (select.call_count, exchanged.call_count) == (2, 1)
 
 
+def test_rotation_never_falls_back_to_the_server_being_left():
+    with pytest.raises(RuntimeError, match="no key"):
+        connect_after(
+            [RuntimeError("no key")],
+            [["a.cg-dialup.net"], ["old.cg-dialup.net", "a.cg-dialup.net"]],
+            exclude_servers=["old"],
+        )
+    assert connect_after.seen[1].call_count == 1
+
+
 def test_an_unreachable_second_server_keeps_the_key_exchange_error():
     with pytest.raises(RuntimeError, match="no key"):
         connect_after([RuntimeError("no key"), runner.EndpointUnavailable("unreachable")], [["a"], ["b"]])

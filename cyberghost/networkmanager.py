@@ -542,11 +542,12 @@ def _connect(
             # The remembered server can accept TCP and still refuse keys; select again without it, once.
             if server or len(candidates) != 1:
                 raise
-            refused = candidates[0]
+            excluded = [*(exclude_servers or ()), candidates[0]]
             try:
-                cc, candidates = select([*(exclude_servers or ()), refused])
+                cc, candidates = select(excluded)
                 # Selection ignores exclusions that would leave it with nothing.
-                candidates = [name for name in candidates if name != refused]
+                left = {str(name).strip().lower().removesuffix(".cg-dialup.net") for name in excluded}
+                candidates = [name for name in candidates if name.removesuffix(".cg-dialup.net") not in left]
                 if candidates:
                     return cc, *exchange_wireguard_key(candidates, pub_key, token, secret, cc, deadline, **checkpoints)
             except EndpointUnavailable:
