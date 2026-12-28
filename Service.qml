@@ -123,7 +123,8 @@ Item {
   property var recentCountries: []
 
   // Routing, Profiles & Preferences
-  property string activeProfile: "dev-tailscale"
+  // The defaults below are the "fast-local" routing; the label must say so.
+  property string activeProfile: "fast-local"
   property bool hideDetails: false
   property bool reduceMotionSetting: false
   property string barStyle: "pill"
@@ -178,6 +179,7 @@ Item {
     if (s.splitTailscale !== undefined) splitTailscale = !!s.splitTailscale
     if (s.splitDocker !== undefined) splitDocker = !!s.splitDocker
     if (s.dnsPreset) dnsPreset = String(s.dnsPreset)
+    if (s.activeProfile) activeProfile = String(s.activeProfile)
     if (s.persistConnection !== undefined) persistConnection = !!s.persistConnection
     if (s.autoConnectUntrustedWifi !== undefined) autoConnectUntrustedWifi = !!s.autoConnectUntrustedWifi
     if (s.trustedSsids !== undefined) trustedSsids = String(s.trustedSsids)
@@ -190,7 +192,18 @@ Item {
       favoriteCountries = defaultFavoriteCountries
     }
   }
-  onSettingsChanged: applySettings(settings)
+  // Every save comes back through here. Only what changed is applied, so saving one
+  // option cannot undo another choice, such as the destination.
+  property var _appliedSettings: ({})
+  onSettingsChanged: {
+    const next = settings || {}
+    const same = key => JSON.stringify(next[key]) === JSON.stringify(_appliedSettings[key])
+    const changed = {}
+    for (const key in next) if (!same(key)) changed[key] = next[key]
+    if (same("favoriteCountries")) changed.favoriteCountries = favoriteCountries
+    _appliedSettings = next
+    applySettings(changed)
+  }
 
   function _sendDaemon(op, params, callback) {
     if (!daemonProc.running) return -1
@@ -259,15 +272,17 @@ Item {
   function setBarStyle(v) { barStyle = String(v || "pill"); settingChanged("barStyle", barStyle) }
   function setAccentMode(v) { accentMode = String(v || "theme"); settingChanged("accentMode", accentMode) }
   function setDropGuardEnabled(v) { dropGuardEnabled = !!v; settingChanged("dropGuardEnabled", dropGuardEnabled) }
-  function setSplitLan(v) { splitLan = !!v; activeProfile = "custom"; settingChanged("splitLan", splitLan) }
-  function setSplitTailscale(v) { splitTailscale = !!v; activeProfile = "custom"; settingChanged("splitTailscale", splitTailscale) }
-  function setSplitDocker(v) { splitDocker = !!v; activeProfile = "custom"; settingChanged("splitDocker", splitDocker) }
-  function setDnsPreset(v) { dnsPreset = String(v || "cyberghost"); activeProfile = "custom"; settingChanged("dnsPreset", dnsPreset) }
+  function setSplitLan(v) { splitLan = !!v; settingChanged("splitLan", splitLan); _setProfile("custom") }
+  function setSplitTailscale(v) { splitTailscale = !!v; settingChanged("splitTailscale", splitTailscale); _setProfile("custom") }
+  function setSplitDocker(v) { splitDocker = !!v; settingChanged("splitDocker", splitDocker); _setProfile("custom") }
+  function setDnsPreset(v) { dnsPreset = String(v || "cyberghost"); settingChanged("dnsPreset", dnsPreset); _setProfile("custom") }
   function setPersistConnection(v) { persistConnection = !!v; settingChanged("persistConnection", persistConnection) }
   function setAutoConnectUntrustedWifi(v) { autoConnectUntrustedWifi = !!v; settingChanged("autoConnectUntrustedWifi", autoConnectUntrustedWifi) }
 
+  function _setProfile(id) { activeProfile = id; settingChanged("activeProfile", id) }
+
   function applyProfile(profileId, reconnectNow) {
-    activeProfile = profileId
+    _setProfile(profileId)
     if (profileId === "dev-tailscale") {
       splitLan = true
       splitTailscale = true
@@ -289,6 +304,7 @@ Item {
       dnsPreset = "cyberghost"
       nospyOnly = false
     }
+    for (const key of ["splitLan", "splitTailscale", "splitDocker", "dnsPreset", "dropGuardEnabled"]) settingChanged(key, root[key])
     if (reconnectNow || connected) {
       connectTo(country)
     }

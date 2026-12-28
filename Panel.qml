@@ -14,22 +14,8 @@ Panel {
   ipcTarget: "miguel.cyberghost"
   manageIpc: false
 
-  // The service is injected by the bar as `cyberghost`, but the popup is built
-  // with Loader.setSource(), whose properties are a one-off snapshot: when the
-  // panel loads before the singleton service exists, its cyberghost stays null
-  // and KeyboardPanel's `open` never becomes true, leaving the bar icon inert.
-  // Derive it from the host bar instead, so it appears whenever bar/shell do.
-  property var cyberghost: null
-  Binding {
-    target: root
-    property: "cyberghost"
-    // Strictly boolean: a bar without a service registry must not leave `when`
-    // holding undefined, which Qt would keep as the previous value.
-    when: !!root.bar && !!root.bar.shell && typeof root.bar.shell.serviceFor === "function"
-    value: root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function"
-      ? root.bar.shell.serviceFor("miguel.cyberghost")
-      : null
-  }
+  // Follows the bar widget's service, which can appear after this panel.
+  property var cyberghost: hostWidget ? hostWidget.cyberghost : null
   property var anchorItem: null
   property var hostWidget: null
   property real preferredContentWidth: 420
@@ -82,16 +68,21 @@ Panel {
     dashboard.clearPassword()
   }
 
+  function startSession() {
+    if (!root.opened || !cyberghost) return
+    if (typeof cyberghost.setPanelOpen === "function") cyberghost.setPanelOpen(true)
+    panel.ensureContent()
+    cyberghost.recheck()
+  }
+
+  onCyberghostChanged: startSession()
   onOpenedChanged: {
-    if (cyberghost && typeof cyberghost.setPanelOpen === "function") {
-      cyberghost.setPanelOpen(root.opened)
+    if (root.opened) {
+      startSession()
+      return
     }
-    if (root.opened && cyberghost) {
-      panel.ensureContent()
-      cyberghost.recheck()
-    } else if (!root.opened) {
-      cleanupTransientState()
-    }
+    if (cyberghost && typeof cyberghost.setPanelOpen === "function") cyberghost.setPanelOpen(false)
+    cleanupTransientState()
   }
   Component.onDestruction: {
     if (cyberghost && typeof cyberghost.setPanelOpen === "function") {

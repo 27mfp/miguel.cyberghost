@@ -189,6 +189,17 @@ TestCase {
     compare(vpn.lastIpAllowOffTunnel, true)
   }
 
+  function test_countryPickerKeepsFollowingTheDestinationAfterASelection() {
+    const dash = createTemporaryObject(factory, this)
+    const picker = findChild(dash, "dashboardCountryPicker")
+    picker.select("NL")
+    compare(vpn.country, "NL")
+    vpn.setCountry("PT") // a favourite, the palette or IPC
+    compare(picker.value, "PT")
+    vpn.setCountry("ES")
+    compare(picker.value, "ES")
+  }
+
   function test_globalDnsDoesNotClaimExclusiveRoutingDomain() {
     vpn.connected = true
     var dash = createTemporaryObject(factory, this, {width: 320})
