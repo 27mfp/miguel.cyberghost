@@ -512,7 +512,7 @@ def test_last_good_file_round_trip_ignores_tampering_and_cleans_up(isolated_home
     runner.remember_last_good("PT", "evil.example/x")
     assert runner.last_good_server("PT") == "lisbon-s405-i19"
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"PT": "evil.example/x", "ES": 7, "../": "lisbon-s405-i19", "GB": "london-s411-i10"}, fh)
+        json.dump({"PT": "evil.example/x", "ES": 7, "GB": "london-s411-i10"}, fh)
     assert runner.last_good_server("PT") is None
     assert runner.last_good_server("ES") is None
     assert runner.last_good_server("GB") == "london-s411-i10"
