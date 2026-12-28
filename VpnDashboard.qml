@@ -755,6 +755,13 @@ Item {
           width: parent.width
           height: countryPicker.implicitHeight
 
+          // The control assigns its own value on selection, which would drop a plain binding.
+          Binding {
+            target: countryPicker
+            property: "value"
+            value: root.service.country
+          }
+
           SearchableDropdown {
             id: countryPicker
             objectName: "dashboardCountryPicker"
@@ -765,7 +772,6 @@ Item {
             rowHeight: Style.space(32)
             showLabel: false
             enabled: !root.service.busy
-            value: root.service.country
             options: Countries.dropdownOptions()
             placeholderText: "Search country or city…"
             foreground: root.foreground

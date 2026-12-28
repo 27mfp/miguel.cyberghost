@@ -1,6 +1,7 @@
 import QtQuick
 
 Item {
+  id: root
   property string label: ""
   property string placeholderText: ""
   property string value: ""
@@ -20,5 +21,10 @@ Item {
     popupOpen = false
   }
   signal changed(string value)
+  // The host control assigns its own value on selection, dropping any binding.
+  function select(choice) {
+    root.value = choice
+    root.changed(choice)
+  }
   implicitHeight: rowHeight
 }

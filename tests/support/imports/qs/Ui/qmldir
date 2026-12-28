@@ -1,4 +1,5 @@
 module qs.Ui
+BarWidget 1.0 BarWidget.qml
 BorderSurface 1.0 BorderSurface.qml
 Button 1.0 Button.qml
 OverlayWindow 1.0 OverlayWindow.qml

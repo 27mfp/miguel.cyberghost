@@ -2,6 +2,8 @@
 import QtQuick
 
 Item {
+  id: root
+  objectName: "keyboardPanel"
   property Item anchorItem: null
   property var owner: null
   property var bar: null
@@ -10,13 +12,25 @@ Item {
   property real contentWidth: 0
   property real contentHeight: 0
   property real drawnHeight: contentHeight
-  property var loadedContent: null
-  property real loadedContentHeight: contentHeight
+  // Built on first open and then kept, as the host does.
+  property Component content: null
+  property bool contentRequested: false
+  readonly property Item loadedContent: contentLoader.item
+  readonly property real loadedContentHeight: contentLoader.item ? contentLoader.item.implicitHeight : 0
   visible: open
-  property var content: null
 
   function fittedContentWidth(value) { return value }
   function fittedContentHeight(value) { return value }
-  function ensureContent() {}
+  function ensureContent() {
+    if (content) contentRequested = true
+    return contentLoader.item
+  }
 
+  Loader {
+    id: contentLoader
+    width: root.contentWidth
+    height: root.contentHeight
+    active: !!root.content && (root.open || root.contentRequested)
+    sourceComponent: root.content
+  }
 }

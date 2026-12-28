@@ -12,9 +12,8 @@ Ui.BarWidget {
   id: root
   moduleName: "miguel.cyberghost"
 
-  readonly property var singletonService: root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function"
-    ? root.bar.shell.serviceFor("miguel.cyberghost")
-    : null
+  readonly property bool hasRegistry: !!(root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function")
+  readonly property var singletonService: hasRegistry ? root.bar.shell.serviceFor("miguel.cyberghost") : null
   readonly property var cyberghost: singletonService || fallbackServiceLoader.item
   readonly property var actionService: cyberghost
   readonly property bool reduceMotion: Style.reduceMotion || !!(cyberghost && cyberghost.reduceMotionSetting) || !!setting("reduceMotion", false)
@@ -53,47 +52,53 @@ Ui.BarWidget {
     panel.bar = root.bar
     panel.settings = root.settings
   }
-  onBarChanged: injectPanel()
-  onSettingsChanged: {
-    injectPanel()
+  function injectSettings() {
     if (cyberghost && root.settings) cyberghost.settings = root.settings
   }
 
-  // Standalone fallback only when not running under Omarchy's service registry
-  Loader {
-    id: fallbackServiceLoader
-    active: root.singletonService === null
-    source: Qt.resolvedUrl("Service.qml")
-    onLoaded: {
-      const svc = item as Service
-      if (svc && root.settings) svc.settings = root.settings
+  // Changes made in one go are written to shell.json once.
+  property var unsavedSettings: ({})
+  function saveSettings() {
+    const next = Object.assign({}, root.settings, root.unsavedSettings)
+    root.unsavedSettings = {}
+    root.settings = next
+    if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function")
+      root.bar.shell.updateEntryInline(root.moduleName, next)
+  }
+  Connections {
+    target: root.cyberghost
+    function onSettingChanged(key, value) {
+      root.unsavedSettings[key] = value
+      Qt.callLater(root.saveSettings)
     }
   }
 
+  onBarChanged: injectPanel()
+  onCyberghostChanged: injectSettings()
+  onSettingsChanged: {
+    injectPanel()
+    injectSettings()
+  }
+
+  // Only for a bar without Omarchy's service registry. With one, the service is
+  // merely late: a fallback would start a second daemon and then be torn down.
+  Loader {
+    id: fallbackServiceLoader
+    objectName: "fallbackService"
+    active: !!root.bar && !root.hasRegistry
+    source: Qt.resolvedUrl("Service.qml")
+  }
+
+  // Loaded before the service exists, so an early click or summon is kept.
   Loader {
     id: panelLoader
-    active: root.cyberghost !== null
     visible: false
-    onActiveChanged: {
-      if (active) {
-        setSource(Qt.resolvedUrl("Panel.qml"), {
-          bar: root.bar,
-          settings: root.settings,
-          anchorItem: widgetBtn,
-          hostWidget: root
-        })
-      }
-    }
-    Component.onCompleted: {
-      if (active) {
-        setSource(Qt.resolvedUrl("Panel.qml"), {
-          bar: root.bar,
-          settings: root.settings,
-          anchorItem: widgetBtn,
-          hostWidget: root
-        })
-      }
-    }
+    Component.onCompleted: setSource(Qt.resolvedUrl("Panel.qml"), {
+      bar: root.bar,
+      settings: root.settings,
+      anchorItem: widgetBtn,
+      hostWidget: root
+    })
     onLoaded: {
       root.injectPanel()
       Qt.callLater(root.injectPanel)
