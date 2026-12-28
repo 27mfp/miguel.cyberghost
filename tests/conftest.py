@@ -22,4 +22,7 @@ def isolated_home(tmp_path, monkeypatch):
     mod = sys.modules.get("cyberghost.server_data")
     if mod is not None and hasattr(mod, "clear_memory_caches"):
         mod.clear_memory_caches()
+    vendor = sys.modules.get("cyberghost.vendor")
+    if vendor is not None:
+        vendor._RECENT_SERVERS.clear()
     return tmp_path

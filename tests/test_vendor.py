@@ -145,3 +145,57 @@ def test_streaming_service_discovery():
 def test_clean_command_error_drops_partial_traceback():
     raw = 'Traceback (most recent call last):\n  File "cyberghost_runner.py", line 738\n    r = api_get(url)'
     assert runner.clean_command_error(raw, "Try again") == "Try again"
+
+
+def test_a_large_country_is_not_discarded_and_is_reused_while_fresh():
+    """Germany's real table is over 16 KB; it used to be dropped as oversized output."""
+    import cyberghost.vendor as vendor
+
+    rows = [f"| {n} | Berlin | berlin-s{401 + n // 60}-i{n % 60 + 1:02d} | {n % 100}% |" for n in range(900)]
+    script = f"print({chr(10).join(rows)!r})"
+    assert len(script) > 16 * 1024
+    real_run = runner.run_bounded
+    with (
+        mock.patch.object(runner, "system_binary", return_value="/usr/bin/cyberghostvpn"),
+        mock.patch.object(
+            runner, "run_bounded", side_effect=lambda argv, **kw: real_run([sys.executable, "-c", script], **kw)
+        ),
+    ):
+        servers = runner.get_servers_for_country("DE")
+    assert len(servers) == 900
+    assert vendor.recent_servers("DE") == servers
+    assert vendor.recent_servers("DE", "streaming") is None
+    later = time.monotonic() + runner.VENDOR_INVENTORY_TTL_SECONDS + 1
+    with mock.patch.object(vendor.time, "monotonic", return_value=later):
+        assert vendor.recent_servers("DE") is None
+
+
+def test_a_failed_cli_is_not_asked_again_at_once():
+    """CyberGhost answers a burst with empty bodies, which crash its CLI after most of a second."""
+    crashed = runner.subprocess.CompletedProcess([], 1, "", "JSONDecodeError")
+    with (
+        mock.patch.object(runner, "system_binary", return_value="/usr/bin/cyberghostvpn"),
+        mock.patch.object(runner, "run_bounded", return_value=crashed) as run,
+        mock.patch.object(runner, "live_server_inventory", return_value=["lisbon-s405-i19"]),
+    ):
+        for _ in range(3):
+            assert runner.select_native_candidates("PT")[1] == ["lisbon-s405-i19.cg-dialup.net"]
+    assert run.call_count == 1
+
+
+def test_a_hurried_timeout_does_not_silence_the_next_full_lookup():
+    import cyberghost.vendor as vendor
+
+    row = runner.subprocess.CompletedProcess([], 0, "| 1 | Lisbon | lisbon-s405-i19 | 18% |\n", "")
+    slow = runner.subprocess.TimeoutExpired("vendor", 1)
+    with (
+        mock.patch.object(runner, "system_binary", return_value="/usr/bin/cyberghostvpn"),
+        mock.patch.object(runner, "run_bounded", side_effect=[slow, row, slow]),
+    ):
+        assert runner.get_servers_for_country("PT", timeout=1) == []
+        assert vendor.recent_servers("PT") is None
+        servers = runner.get_servers_for_country("PT")
+        assert servers
+        # A concurrent lookup that fails must not replace a fresh answer.
+        assert runner.get_servers_for_country("PT") == []
+        assert vendor.recent_servers("PT") == servers
