@@ -1,5 +1,7 @@
 """Server selection without the vendor CLI. The network probe is stubbed."""
 
+import json
+import os
 import time
 from unittest import mock
 
@@ -408,12 +410,113 @@ def test_expired_session_gives_neutral_guidance(monkeypatch):
 
 
 def test_confirmed_rejection_names_the_relink_fix(monkeypatch):
-    """A 2101 rejection recorded by reject_session is reported as such."""
+    """A 2101 rejection recorded for this session is reported as such."""
     rejected_jwt = "e30.e30.sig"
     _patch_selection(monkeypatch, known=["london-s411-i01"], usable=False, reachable={})
-    monkeypatch.setattr(runner, "session_rejected", lambda jwt: jwt == rejected_jwt, raising=False)
+    monkeypatch.setattr(runner, "session_revoked", lambda jwt: jwt == rejected_jwt, raising=False)
     monkeypatch.setattr(runner, "known_servers", lambda cc: ["london-s411-i01"], raising=False)
 
-    with pytest.raises(EndpointUnavailable, match=r"relink your account") as excinfo:
+    with pytest.raises(EndpointUnavailable, match=r"Relink your account") as excinfo:
         runner.select_native_candidates("GB", session={"jwt": rejected_jwt}, deadline=None)
     assert "2101" in str(excinfo.value)
+
+
+def test_reachable_last_good_ends_the_search_at_once(monkeypatch):
+    calls = _patch_selection(
+        monkeypatch,
+        known=["london-s411-i01", "london-s411-i10"],
+        last_good="london-s411-i10",
+        reachable={0: ["london-s411-i10.cg-dialup.net"]},
+    )
+    _, candidates = runner.select_native_candidates("GB", session={}, deadline=None)
+    assert candidates == ["london-s411-i10.cg-dialup.net"]
+    assert calls["probe"] == [candidates]
+
+
+@pytest.mark.parametrize(
+    "last_good,options",
+    [
+        ("london-s411-i10", {"exclude_servers": ["london-s411-i10.cg-dialup.net"]}),  # Quick-Hop
+        ("london-s411-i10", {"nospy_only": True}),
+        ("nospylondon-s411-i10", {}),
+        ("london-s411-i10", {"city": "Manchester"}),
+        ("london-s999-i99", {}),  # no longer listed
+    ],
+)
+def test_last_good_never_overrides_the_users_choice(monkeypatch, last_good, options):
+    known = ["london-s411-i01", "london-s411-i10", "manchester-s411-i01", "nospylondon-s411-i10"]
+    calls = _patch_selection(monkeypatch, known=known, last_good=last_good, reachable={})
+    with pytest.raises(EndpointUnavailable):
+        runner.select_native_candidates("GB", session={}, deadline=None, **options)
+    assert calls["probe"]
+    assert calls["probe"][0] != [f"{last_good}.cg-dialup.net"]
+
+
+def test_later_samples_are_disjoint_and_stop_at_the_first_answer(monkeypatch):
+    import cyberghost.server_selection as module
+
+    known = [f"london-s{rack}-i{number:02d}" for rack in range(401, 421) for number in range(1, 31)]
+    calls = _patch_selection(monkeypatch, known=known, reachable={})
+    record = module.reachable_endpoints
+
+    def second_batch_answers(hosts, **kwargs):
+        record(hosts, **kwargs)
+        return [hosts[-1]] if len(calls["probe"]) == 2 else []
+
+    for target in (runner, module):
+        monkeypatch.setattr(target, "reachable_endpoints", second_batch_answers)
+    _, candidates = runner.select_native_candidates("GB", session={}, deadline=None)
+    first, second = calls["probe"]  # exactly two rounds
+    assert not set(first) & set(second)
+    assert candidates == [second[-1]]
+
+
+def test_no_probe_starts_once_the_deadline_is_spent(monkeypatch):
+    import cyberghost.server_selection as module
+
+    known = [f"london-s{rack}-i{number:02d}" for rack in range(401, 421) for number in range(1, 31)]
+    calls = _patch_selection(monkeypatch, known=known, reachable={})
+    record = module.reachable_endpoints
+    clock = [100.0]
+    selection = runner.select_native_candidates.__globals__
+    monkeypatch.setitem(selection, "time", mock.Mock(monotonic=lambda: clock[0]))
+
+    def slow_failure(hosts, **kwargs):
+        clock[0] += kwargs["budget"]
+        return record(hosts, **kwargs)
+
+    for target in (runner, module):
+        monkeypatch.setattr(target, "reachable_endpoints", slow_failure)
+    with pytest.raises(EndpointUnavailable):
+        runner.select_native_candidates("GB", session={}, deadline=101.0)
+    assert len(calls["probe"]) == 1
+    assert clock[0] <= 101.0
+
+
+def test_a_fresh_cli_answer_is_reused_without_running_the_cli(monkeypatch):
+    import cyberghost.server_selection as module
+
+    row = {"city": "Lisbon", "instance": "lisbon-s405-i19", "server": "lisbon-s405-i19", "load": 12}
+    for target in (runner, module):
+        monkeypatch.setattr(target, "recent_servers", lambda cc, server_type="traffic": [row])
+        monkeypatch.setattr(target, "get_servers_for_country", mock.Mock(side_effect=AssertionError("CLI was run")))
+    assert runner.select_native_candidates("PT")[1] == ["lisbon-s405-i19.cg-dialup.net"]
+
+
+def test_last_good_file_round_trip_ignores_tampering_and_cleans_up(isolated_home):
+    runner.remember_last_good("PT", "lisbon-s405-i19.cg-dialup.net")
+    path = runner.last_good_path()
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert runner.last_good_server("PT") == "lisbon-s405-i19"
+
+    runner.remember_last_good("PT", "evil.example/x")
+    assert runner.last_good_server("PT") == "lisbon-s405-i19"
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"PT": "evil.example/x", "ES": 7, "../": "lisbon-s405-i19", "GB": "london-s411-i10"}, fh)
+    assert runner.last_good_server("PT") is None
+    assert runner.last_good_server("ES") is None
+    assert runner.last_good_server("GB") == "london-s411-i10"
+
+    with mock.patch.object(runner.os, "replace", side_effect=OSError("disk full")):
+        runner.remember_last_good("PT", "lisbon-s405-i19")
+    assert not [name for name in os.listdir(os.path.dirname(path)) if name.startswith(".lg_")]

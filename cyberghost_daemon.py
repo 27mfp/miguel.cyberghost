@@ -62,6 +62,7 @@ from cyberghost.server_data import (  # noqa: E402
 from cyberghost.server_selection import EndpointUnavailable, KeyExchangeRejected, probe_favorite_countries  # noqa: E402
 from cyberghost.system import clean_command_error, lifecycle_lock  # noqa: E402
 from cyberghost.validation import validate_country_code  # noqa: E402
+from cyberghost.vendor import get_servers_for_country, recent_servers  # noqa: E402
 
 PR_SET_PDEATHSIG = 1
 
@@ -96,6 +97,8 @@ class CyberGhostDaemon:
         self._enable_gdbus = enable_gdbus
         self._write_lock = threading.Lock()
         self._state_lock = threading.Lock()
+        # Snapshots are taken and published one at a time, so an older one never lands last.
+        self._reconcile_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._telemetry_wake = threading.Event()
         self._nm_debounce_event = threading.Event()
@@ -123,6 +126,7 @@ class CyberGhostDaemon:
 
         self._gdbus_proc: subprocess.Popen[str] | None = None
         self._threads: list[threading.Thread] = []
+        self._queries: list[threading.Thread] = []
 
     def emit(self, payload: dict[str, Any]) -> None:
         """Write one compact NDJSON line atomically to stdout."""
@@ -313,8 +317,17 @@ class CyberGhostDaemon:
         )
 
     def _reconcile_status(self, trigger: str = "manual") -> dict[str, Any]:
+        with self._reconcile_lock:
+            return self._reconcile_status_locked(trigger)
+
+    def _reconcile_status_locked(self, trigger: str) -> dict[str, Any]:
+        found: list[str] = []
+        ssid_thread = threading.Thread(target=lambda: found.append(active_wifi_ssid()), daemon=True)
+        ssid_thread.start()
         st = status_dict()
-        ssid = active_wifi_ssid()
+        if ssid_thread.is_alive():
+            ssid_thread.join()
+        ssid = found[0] if found else ""
         now_connected = bool(st.get("connected"))
         unexpected_drop = False
         transitioned = False
@@ -379,12 +392,28 @@ class CyberGhostDaemon:
             self._last_audit = audit
         self._event("integrity_audit", **audit, generation=generation)
 
+    def _answer_query(self, req_id: Any, read) -> None:
+        """Reads that spawn nmcli run off the stdin loop, so a cancel or connect never waits behind them."""
+
+        def run() -> None:
+            try:
+                self._reply(req_id, True, **read())
+            except Exception as exc:
+                self._reply(req_id, False, error=clean_command_error(exc))
+
+        query = threading.Thread(target=run, daemon=True)
+        self._queries = [item for item in self._queries if item.is_alive()] + [query]
+        query.start()
+
     def handle_command(self, raw_cmd: dict[str, Any]) -> bool:
         """Process one NDJSON command. Returns False when shutdown is requested."""
         req_id = raw_cmd.get("id")
         op = str(raw_cmd.get("op") or "").strip().lower()
 
         if op == "shutdown":
+            for query in self._queries:
+                if query.is_alive():
+                    query.join(timeout=1.0)
             self._reply(req_id, True, op="shutdown")
             self.shutdown()
             return False
@@ -400,21 +429,17 @@ class CyberGhostDaemon:
             return True
 
         if op == "status":
-            try:
+
+            def read_status():
                 st = self._reconcile_status(trigger="command")
                 with self._state_lock:
-                    ip_info = self._cached_ip_info
-                    audit = self._last_audit
-                self._reply(req_id, True, status=st, ip_info=ip_info, audit=audit)
-            except Exception as exc:
-                self._reply(req_id, False, error=clean_command_error(exc))
+                    return {"status": st, "ip_info": self._cached_ip_info, "audit": self._last_audit}
+
+            self._answer_query(req_id, read_status)
             return True
 
         if op == "onboarding_check":
-            try:
-                self._reply(req_id, True, onboarding=check_dict())
-            except Exception as exc:
-                self._reply(req_id, False, error=clean_command_error(exc))
+            self._answer_query(req_id, lambda: {"onboarding": check_dict()})
             return True
 
         if op == "ip_info":
@@ -564,6 +589,11 @@ class CyberGhostDaemon:
                     inv["session_revoked"] = session_revoked(jwt)
                     inv["relink_required"] = relink_required or inv["session_revoked"]
                     self._reply(req_id, True, inventory=inv)
+                    # Have the slow vendor lookup ready before Connect; it stalls inside a tunnel.
+                    with self._state_lock:
+                        idle = self._panel_open and not self._connected and self._connect_request is None
+                    if idle and inv["relink_required"] and recent_servers(cc) is None:
+                        get_servers_for_country(cc)
                 except Exception as exc:
                     self._reply(req_id, False, error=clean_command_error(exc))
 
@@ -869,11 +899,14 @@ class CyberGhostDaemon:
         return 0
 
     def _initial_sync(self) -> None:
-        try:
-            self._event("onboarding", onboarding=check_dict())
-            self._reconcile_status(trigger="startup")
-        except Exception as exc:
-            self._event("error", error=clean_command_error(exc))
+        def guarded(sync) -> None:
+            try:
+                sync()
+            except Exception as exc:
+                self._event("error", error=clean_command_error(exc))
+
+        threading.Thread(target=guarded, args=(lambda: self._reconcile_status(trigger="startup"),), daemon=True).start()
+        guarded(lambda: self._event("onboarding", onboarding=check_dict()))
 
 
 def main() -> int:

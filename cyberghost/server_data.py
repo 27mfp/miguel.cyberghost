@@ -244,8 +244,10 @@ def _read_last_good():
         return {}
     clean: dict[str, str] = {}
     for country, server in data.items():
-        if isinstance(country, str) and isinstance(server, str) and country and server:
-            clean[country] = server
+        try:
+            clean[validate_country_code(country)] = validate_server_selector(server)
+        except (AttributeError, TypeError, ValueError):
+            continue
     return clean
 
 
@@ -253,18 +255,20 @@ def remember_last_good(country_code, server):
     """Remember the server that last connected for a country, for session-less fallback."""
     try:
         country = validate_country_code(country_code)
-        name = str(server).removesuffix(".cg-dialup.net")
-        if not name:
-            return
+        name = validate_server_selector(str(server).removesuffix(".cg-dialup.net"))
         path = last_good_path()
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with _CACHE_LOCK:
             state = _read_last_good()
             state[country] = name
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".lg_")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(state, fh)
-            os.replace(tmp, path)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(state, fh)
+                os.replace(tmp, path)
+            except OSError:
+                os.unlink(tmp)
+                raise
     except (OSError, ValueError):
         # A cache failure must never turn a successful connection into a failure.
         pass
@@ -279,16 +283,6 @@ def last_good_server(country_code):
     with _CACHE_LOCK:
         state = _read_last_good()
     return state.get(country)
-
-
-def session_rejected(jwt):
-    """True when CyberGhost refused this exact session (a 2101 answer was recorded)."""
-    if not jwt:
-        return False
-    try:
-        return _read_server_list(_sync_state_path()).get("rejected_session") == _session_fingerprint(jwt)
-    except (OSError, ValueError):
-        return False
 
 
 def remember_servers(country_code, names, detailed=None):

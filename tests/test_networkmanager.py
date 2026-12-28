@@ -565,3 +565,101 @@ def test_byte_formatting():
     assert runner.format_bytes(0) == "0 B"
     assert runner.format_bytes(1536) == "1.50 KiB"
     assert runner.format_bytes(5 * 1024**3) == "5.00 GiB"
+
+
+# ---- Wi-Fi name ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result,expected",
+    [
+        (completed(0, "no:Neighbour\nyes:Home-5G\n"), "Home-5G"),
+        (completed(0, "yes:Caf\u00e9\\: guest\\\\net\n"), "Caf\u00e9: guest\\net"),
+        (completed(0, "no:Neighbour\n"), ""),
+        (completed(0, "yes:\n"), ""),  # hidden network
+        (completed(2, "", "Error: invalid field"), ""),
+    ],
+)
+def test_active_ssid_is_read_from_the_scan_cache(result, expected):
+    with mock.patch.object(runner, "nmcli", return_value=result) as nmcli:
+        assert runner.active_wifi_ssid() == expected
+    args = nmcli.call_args.args[0]
+    # `connection show` has no SSID field, and a rescan would take seconds.
+    assert args[args.index("device") :] == ["device", "wifi", "list", "--rescan", "no"]
+
+
+# ---- key exchange after a single remembered server ----------------------
+
+
+def connect_after(exchange, selected, **options):
+    nm = FakeNetworkManager()
+    account = {"token": "t", "secret": "s", "username": "", "path": "", "source": "native", "jwt": "", "user_id": ""}
+    select = mock.Mock(side_effect=[h if isinstance(h, Exception) else ("PT", list(h)) for h in selected])
+    with (
+        mock.patch.object(runner, "load_account", return_value=account),
+        mock.patch.object(runner, "select_native_candidates", select),
+        mock.patch.object(runner, "exchange_wireguard_key", side_effect=exchange) as exchanged,
+        redirect_stdout(io.StringIO()),
+    ):
+        try:
+            return with_nm(nm, runner.connect, "PT", **options)
+        finally:
+            connect_after.seen = (select, exchanged)
+
+
+ADDKEY = {
+    "status": "OK",
+    "server_key": SAMPLE_PUB,
+    "server_ip": "198.51.100.20",
+    "server_port": 1337,
+    "peer_ip": "10.2.0.2",
+    "dns_servers": ["10.0.0.243"],
+}
+
+
+def test_a_remembered_server_that_refuses_keys_is_replaced_once():
+    result = connect_after(
+        [RuntimeError("no key"), (ADDKEY, "b.cg-dialup.net")],
+        [["a.cg-dialup.net"], ["b.cg-dialup.net"]],
+        exclude_servers=["old"],
+    )
+    assert result["country"] == "PT"
+    select, _ = connect_after.seen
+    assert select.call_args_list[0].kwargs["exclude_servers"] == ["old"]
+    assert select.call_args_list[1].kwargs["exclude_servers"] == ["old", "a.cg-dialup.net"]
+
+
+@pytest.mark.parametrize(
+    "error,hosts,options",
+    [
+        ("KeyExchangeRejected", ["a.cg-dialup.net"], {}),  # the account, not the server
+        ("RuntimeError", ["a.cg-dialup.net", "b.cg-dialup.net"], {}),  # already hedged
+        ("RuntimeError", ["a.cg-dialup.net"], {"server": "lisbon-s405-i19"}),  # the user's choice
+    ],
+)
+def test_other_key_exchange_failures_do_not_select_again(error, hosts, options):
+    kind = runner.KeyExchangeRejected if error == "KeyExchangeRejected" else RuntimeError
+    with pytest.raises(kind, match="refused"):
+        connect_after([kind("refused")], [hosts, hosts], **options)
+    assert connect_after.seen[0].call_count == 1
+
+
+def test_a_second_key_exchange_failure_is_final():
+    with pytest.raises(RuntimeError, match="again"):
+        connect_after(
+            [RuntimeError("no key"), RuntimeError("again")], [["a.cg-dialup.net"], ["b.cg-dialup.net"], ["c"]]
+        )
+    assert connect_after.seen[0].call_count == 2
+
+
+@pytest.mark.parametrize("second", [runner.EndpointUnavailable("No reachable CyberGhost servers"), ["a"]])
+def test_no_other_server_keeps_the_key_exchange_error(second):
+    with pytest.raises(RuntimeError, match="no key"):
+        connect_after([RuntimeError("no key")], [["a"], second])
+    select, exchanged = connect_after.seen
+    assert (select.call_count, exchanged.call_count) == (2, 1)
+
+
+def test_an_unreachable_second_server_keeps_the_key_exchange_error():
+    with pytest.raises(RuntimeError, match="no key"):
+        connect_after([RuntimeError("no key"), runner.EndpointUnavailable("unreachable")], [["a"], ["b"]])

@@ -7,13 +7,22 @@ native connection does not depend on the vendor binary.
 import re
 import subprocess
 import sys
+import time
 
-from .constants import CITY_MAP
+from .constants import CITY_MAP, VENDOR_FAILURE_TTL_SECONDS, VENDOR_INVENTORY_TTL_SECONDS, VENDOR_TIMEOUT_SECONDS
 from .system import clean_command_error, run_bounded, system_binary
 from .validation import validate_country_code, validate_server_selector, validate_streaming_service
 
+_RECENT_SERVERS: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 
-def get_servers_for_country(country_code, server_type="traffic", *, checkpoint=None, timeout=5):
+
+def recent_servers(country_code, server_type="traffic"):
+    """The last CLI answer while fresh ([] when it just failed), or None when it must be asked."""
+    expires, servers = _RECENT_SERVERS.get((country_code, server_type), (0.0, []))
+    return list(servers) if time.monotonic() < expires else None
+
+
+def get_servers_for_country(country_code, server_type="traffic", *, checkpoint=None, timeout=VENDOR_TIMEOUT_SECONDS):
     """
     Query the real server instances for a country if cyberghostvpn is present.
 
@@ -36,7 +45,7 @@ def get_servers_for_country(country_code, server_type="traffic", *, checkpoint=N
             cmd,
             timeout=timeout,
             checkpoint=checkpoint,
-            max_output_bytes=16 * 1024,
+            max_output_bytes=256 * 1024,  # Germany alone exceeds 16 KB
         )
 
         if res.returncode != 0:
@@ -45,7 +54,7 @@ def get_servers_for_country(country_code, server_type="traffic", *, checkpoint=N
 
         servers = []
         seen = set()
-        for line in (res.stdout or "").splitlines()[:256]:
+        for line in (res.stdout or "").splitlines()[:4096]:
             match = re.match(r"\|\s*(\d+)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(\d+)%\s*\|\s*$", line)
             if not match:
                 continue
@@ -65,10 +74,15 @@ def get_servers_for_country(country_code, server_type="traffic", *, checkpoint=N
                 "No selectable servers returned by CyberGhost CLI. Automatic selection remains available."
             )
         servers.sort(key=lambda item: (item["load"], item["server"]))
+        _RECENT_SERVERS[(cc, st)] = (time.monotonic() + VENDOR_INVENTORY_TTL_SECONDS, servers)
         return servers
     except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError) as exc:
         message = clean_command_error(exc, "server inventory unavailable")
         sys.stderr.write(f"Server inventory unavailable for {cc}: {message}\n")
+        # Running out of a shortened budget says nothing about the next, unhurried call.
+        hurried = isinstance(exc, subprocess.TimeoutExpired) and timeout < VENDOR_TIMEOUT_SECONDS
+        if not hurried and not recent_servers(cc, st):
+            _RECENT_SERVERS[(cc, st)] = (time.monotonic() + VENDOR_FAILURE_TTL_SECONDS, [])
         return []
 
 

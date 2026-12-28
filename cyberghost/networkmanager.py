@@ -31,7 +31,7 @@ from .constants import (
 from .credentials import load_account, user_config_path, validate_user_config_path
 from .http_pool import HttpError, InterfaceBindError, default_pool, probe_interface_bind
 from .server_data import remember_last_good
-from .server_selection import exchange_wireguard_key, select_native_candidates
+from .server_selection import EndpointUnavailable, KeyExchangeRejected, exchange_wireguard_key, select_native_candidates
 from .system import OperationCancelled, clean_command_error, invoking_user, run_bounded, system_binary
 from .validation import (
     validate_country_code,
@@ -165,17 +165,15 @@ def nm_state_or_none():
 def active_wifi_ssid():
     """Read the active Wi-Fi SSID via unprivileged nmcli (empty string when wired/offline)."""
     try:
-        result = nmcli(["-t", "-f", "ACTIVE,SSID,TYPE", "connection", "show", "--active"], timeout=4)
+        result = nmcli(["-t", "-f", "ACTIVE,SSID", "device", "wifi", "list", "--rescan", "no"], timeout=4)
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired, RuntimeError):
         return ""
     if result.returncode != 0:
         return ""
     for line in (result.stdout or "").splitlines():
-        parts = line.split(":")
-        if len(parts) >= 3 and parts[0] == "yes" and parts[-1] == "802-11-wireless":
-            ssid = ":".join(parts[1:-1]).strip()
-            if ssid:
-                return ssid[:128]
+        active, _, ssid = line.partition(":")
+        if active == "yes" and ssid:
+            return re.sub(r"\\(.)", r"\1", ssid)[:128]  # terse nmcli escapes ":" and "\\"
     return ""
 
 
@@ -516,23 +514,46 @@ def _connect(
     if _checkpoint:
         _checkpoint("removed" if _retry_activation else "preparing")
     checkpoints = {"checkpoint": _checkpoint} if _checkpoint else {}
-    cc, candidates = select_native_candidates(
-        country_code,
-        server_type,
-        city,
-        server,
-        session=account,
-        nospy_only=nospy_only,
-        exclude_servers=exclude_servers,
-        switching=bool(_checkpoint and interface_operstate()),
-        deadline=deadline,
-        **checkpoints,
-    )
-    if _checkpoint:
-        _checkpoint()
-    addkey_data, connected_host = exchange_wireguard_key(
-        candidates, pub_key, token, secret, cc, deadline, **checkpoints
-    )
+
+    def select(excluded):
+        selected = select_native_candidates(
+            country_code,
+            server_type,
+            city,
+            server,
+            session=account,
+            nospy_only=nospy_only,
+            exclude_servers=excluded,
+            switching=bool(_checkpoint and interface_operstate()),
+            deadline=deadline,
+            **checkpoints,
+        )
+        if _checkpoint:
+            _checkpoint()
+        return selected
+
+    def negotiate():
+        cc, candidates = select(exclude_servers)
+        try:
+            return cc, *exchange_wireguard_key(candidates, pub_key, token, secret, cc, deadline, **checkpoints)
+        except KeyExchangeRejected:
+            raise
+        except RuntimeError:
+            # The remembered server can accept TCP and still refuse keys; select again without it, once.
+            if server or len(candidates) != 1:
+                raise
+            refused = candidates[0]
+            try:
+                cc, candidates = select([*(exclude_servers or ()), refused])
+                # Selection ignores exclusions that would leave it with nothing.
+                candidates = [name for name in candidates if name != refused]
+                if candidates:
+                    return cc, *exchange_wireguard_key(candidates, pub_key, token, secret, cc, deadline, **checkpoints)
+            except EndpointUnavailable:
+                pass  # A server did answer: do not report that none was reachable.
+            raise
+
+    cc, addkey_data, connected_host = negotiate()
 
     dns_servers = resolve_dns_servers(addkey_data, dns_preset=dns_preset, custom_dns=custom_dns)
     server_ip = validate_endpoint_host(addkey_data.get("server_ip") or connected_host)

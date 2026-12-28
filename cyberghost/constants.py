@@ -185,6 +185,12 @@ LIFECYCLE_LOCK_WAIT_SECONDS = 30
 SYNC_BACKOFF_SECONDS = {429: 15 * 60, 401: 60 * 60}
 MAX_SERVER_LIST_BYTES = 2 * 1024 * 1024
 PROBE_SAMPLE_SIZE = 48
+PROBE_SAMPLE_ROUNDS = 3
+# Loads reported by the optional vendor CLI, reused by a connect soon after the panel opens.
+VENDOR_INVENTORY_TTL_SECONDS = 300
+# A provider that just failed usually fails again; do not make Connect wait for it twice.
+VENDOR_FAILURE_TTL_SECONDS = 30
+VENDOR_TIMEOUT_SECONDS = 5
 MAX_INVENTORY_RESPONSE_BYTES = 4 * 1024 * 1024
 
 _HANDSHAKE_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}

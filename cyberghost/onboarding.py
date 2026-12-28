@@ -126,9 +126,11 @@ def _register(config_path=None, username_arg=None, password_arg=None):
 
 def check_dict():
     """Return onboarding readiness dictionary (fast, zero third-party deps)."""
+    permission = nm_permission()
     result = {
-        "nm": nm_available(),
-        "nm_permission": nm_permission(),
+        # A permission answer already proves NetworkManager is running.
+        "nm": bool(permission) or nm_available(),
+        "nm_permission": permission,
         # v2.0 uses 100% Python stdlib — always ready with zero external packages.
         "requests": True,
         "cli": system_binary_available("cyberghostvpn"),

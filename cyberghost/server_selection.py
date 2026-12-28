@@ -19,6 +19,7 @@ from .constants import (
     ENDPOINT_PROBE_TIMEOUT_SECONDS,
     HEDGED_ADDKEY_STAGGER_SECONDS,
     MAX_NATIVE_CANDIDATES,
+    PROBE_SAMPLE_ROUNDS,
 )
 from .http_pool import HttpError
 from .server_data import (
@@ -28,13 +29,13 @@ from .server_data import (
     last_good_server,
     live_server_inventory,
     probe_sample,
-    session_rejected,
+    session_revoked,
     session_usable,
 )
 from .system import clean_command_error, response_json
 from .transport import api_get
 from .validation import validate_country_code, validate_endpoint_host, validate_server_selector
-from .vendor import get_servers_for_country
+from .vendor import get_servers_for_country, recent_servers
 
 
 class KeyExchangeRejected(RuntimeError):
@@ -72,11 +73,11 @@ def select_native_candidates(
     probe_options = {"checkpoint": checkpoint} if checkpoint else {}
     cli_servers = []
     if not (city or selected_server or nospy_only):
-        # The optional CLI often stalls inside a tunnel. Keep cold-start discovery unchanged.
-        if switching:
-            cli_servers = get_servers_for_country(cc, server_type, timeout=1, **probe_options)
-        else:
-            cli_servers = get_servers_for_country(cc, server_type, **probe_options)
+        cli_servers = recent_servers(cc, server_type)
+        if cli_servers is None:
+            # The optional CLI often stalls inside a tunnel. Keep cold-start discovery unchanged.
+            budget = {"timeout": 1} if switching else {}
+            cli_servers = get_servers_for_country(cc, server_type, **budget, **probe_options)
         if checkpoint:
             checkpoint()
     live_servers = None if selected_server or cli_servers else live_server_inventory(cc, session)
@@ -115,73 +116,49 @@ def select_native_candidates(
     else:
         reachable = []
         tried: set[str] = set()
+
+        def probe(names):
+            tried.update(names)
+            budget = _probe_budget(deadline)
+            if not names or budget <= 0:
+                return []
+            return reachable_endpoints([f"{name}.cg-dialup.net" for name in names], budget=budget, **probe_options)
+
         if checkpoint:
             checkpoint()
         known = known_servers(cc)
         if known == []:
             raise RuntimeError(f"CyberGhost lists no WireGuard servers for {cc}. Choose another country.")
-        if known:
-            known_filtered = _filter_list(known)
-            if known_filtered:
-                probe_budget = _probe_budget(deadline)
-                budget_kwargs = {"budget": probe_budget} if probe_budget is not None else {}
-                # The endpoint that last connected for this country is probed
-                # explicitly first, outside the random sampler: the sampler
-                # shuffles its queues, so list order would not guarantee it. It
-                # must still be eligible after filters and exclusions, and a
-                # failed probe is not retried.
-                last_good = last_good_server(cc)
-                if last_good in known_filtered:
-                    tried.add(last_good)
-                    reachable = reachable_endpoints([f"{last_good}.cg-dialup.net"], **budget_kwargs, **probe_options)
-                else:
-                    reachable = []
-                # One random sample can land entirely on instance numbers whose
-                # records no longer resolve, and the low numbers rot first.
-                # Further fresh samples are taken from the untried names while
-                # the connection deadline allows.
-                for _ in range(3):
-                    remaining_pool = [name for name in known_filtered if name not in tried]
-                    if not remaining_pool or (probe_budget is not None and probe_budget <= 0):
-                        break
-                    pool = [name for name in probe_sample(remaining_pool, nospy_only=nospy_only) if name not in tried]
-                    if not pool:
-                        break
-                    tried.update(pool)
-                    probe_budget = _probe_budget(deadline)
-                    budget_kwargs = {"budget": probe_budget} if probe_budget is not None else {}
-                    reachable = reachable_endpoints(
-                        [f"{name}.cg-dialup.net" for name in pool], **budget_kwargs, **probe_options
-                    )
-                    if reachable:
-                        break
+        known_filtered = _filter_list(known or [])
+        # Probed on its own: the sampler shuffles, so list order cannot put it first.
+        last_good = last_good_server(cc)
+        if (
+            last_good
+            and (not known or last_good in known_filtered)
+            and last_good not in excluded
+            and is_nospy(last_good) == bool(nospy_only)
+            and (not city or _slug(extract_city_slug(last_good)) == city_slug)
+        ):
+            reachable = probe([last_good])
+        # One sample can land entirely on names that no longer resolve.
+        for _ in range(PROBE_SAMPLE_ROUNDS):
+            untried = [name for name in known_filtered if name not in tried]
+            if reachable or not untried:
+                break
+            reachable = probe(probe_sample(untried, nospy_only=nospy_only))
         if not reachable:
-            prefix = f"nospy{city_slug}" if nospy_only else city_slug
-            pool = [
-                f"{prefix}-s{rack}-i{idx}.cg-dialup.net"
-                for rack in DIALUP_RACKS
-                for idx in DIALUP_INSTANCES
-                if f"{prefix}-s{rack}-i{idx}" not in excluded and f"{prefix}-s{rack}-i{idx}" not in tried
-            ]
-            if not pool:
-                pool = [
-                    f"{city_slug}-s{rack}-i{idx}.cg-dialup.net"
-                    for rack in DIALUP_RACKS
-                    for idx in DIALUP_INSTANCES
-                    if f"{city_slug}-s{rack}-i{idx}" not in tried
-                ]
-            rack_budget = _probe_budget(deadline)
-            if rack_budget is not None and rack_budget <= 0:
-                reachable = []
-            else:
-                rack_kwargs = {"budget": rack_budget} if rack_budget is not None else {}
-                reachable = reachable_endpoints(pool, **rack_kwargs, **probe_options)
+            prefixes = [f"nospy{city_slug}", city_slug] if nospy_only else [city_slug]
+            for prefix in prefixes:
+                names = [f"{prefix}-s{rack}-i{idx}" for rack in DIALUP_RACKS for idx in DIALUP_INSTANCES]
+                pool = [name for name in names if name not in excluded and name not in tried]
+                if pool:
+                    reachable = probe(pool)
+                    break
         if not reachable:
-            jwt = (session or {}).get("jwt", "") if isinstance(session, dict) else ""
-            if session_rejected(jwt):
+            if session_revoked((session or {}).get("jwt", "")):
                 raise EndpointUnavailable(
                     f"No reachable CyberGhost servers found for {cc}: CyberGhost refused the stored session "
-                    "(error 2101) — relink your account to restore the live server list."
+                    "(error 2101). Relink your account to restore the live server list."
                 )
             raise EndpointUnavailable(f"No reachable CyberGhost servers found for {cc}. Try another country.")
         candidates = [host[: -len(".cg-dialup.net")] for host in reachable]
@@ -218,13 +195,11 @@ def _probe_worker(host, output):
 
 
 def _probe_budget(deadline):
-    """Remaining probe budget bounded by the connect deadline; None keeps the default."""
+    """Probe budget bounded by the connect deadline; 0 means do not start another probe."""
     if deadline is None:
-        return None
+        return ENDPOINT_PROBE_BUDGET_SECONDS
     remaining = deadline - time.monotonic()
-    if remaining <= 0.5:
-        return 0.0
-    return min(ENDPOINT_PROBE_BUDGET_SECONDS, remaining - 0.25)
+    return min(ENDPOINT_PROBE_BUDGET_SECONDS, remaining - 0.25) if remaining > 0.5 else 0.0
 
 
 def reachable_endpoints_with_rtt(
