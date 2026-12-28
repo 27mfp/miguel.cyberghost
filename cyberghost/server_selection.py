@@ -373,7 +373,7 @@ def probe_servers(country_codes, session=None):
 
 
 def _try_addkey(host, pub_key, token, secret, deadline):
-    """Attempt one /addKey exchange. Returns (data, safe_host, error_msg, fatal_auth)."""
+    """Attempt one /addKey exchange. Returns (data, safe_host, error_msg, refused)."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None, None, "WireGuard connection attempt timed out", False
@@ -420,6 +420,8 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
     addkey_data = None
     connected_host = None
     last_error_msg = None
+    # Servers outside the account's list refuse it while their neighbours accept it.
+    refusal = None
     cand_list = list(candidates)
 
     # Hedged 2-way fast path for the first two candidates
@@ -430,17 +432,16 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
             f0 = pool.submit(_try_addkey, cand_list[0], pub_key, token, secret, deadline)
             done, _ = concurrent.futures.wait({f0}, timeout=HEDGED_ADDKEY_STAGGER_SECONDS)
             if done:
-                data, host, err, fatal = f0.result()
-                if fatal:
-                    raise KeyExchangeRejected(err)
+                data, host, err, refused = f0.result()
                 if data is not None:
                     return data, host
+                if refused:
+                    refusal = err
                 last_error_msg = err
                 start_idx = 1  # f0 failed fast; try cand_list[1] next sequentially
             else:
                 f1 = pool.submit(_try_addkey, cand_list[1], pub_key, token, secret, deadline)
                 pending = {f0, f1}
-                auth_error = None
                 while pending:
                     rem = max(0.05, deadline - time.monotonic())
                     finished, pending = concurrent.futures.wait(
@@ -450,17 +451,13 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
                         last_error_msg = "WireGuard connection attempt timed out"
                         break
                     for fut in finished:
-                        data, host, err, fatal = fut.result()
-                        if fatal:
-                            # One endpoint can reject a key that its already-running peer accepts.
-                            auth_error = err
-                            continue
+                        data, host, err, refused = fut.result()
                         if data is not None:
                             return data, host
+                        if refused:
+                            refusal = err
                         if err:
                             last_error_msg = err
-                if auth_error:
-                    raise KeyExchangeRejected(auth_error)
 
     for host in cand_list[start_idx:]:
         if checkpoint:
@@ -469,17 +466,19 @@ def exchange_wireguard_key(candidates, pub_key, token, secret, country_code, dea
         if remaining <= 0:
             last_error_msg = "WireGuard connection attempt timed out"
             break
-        data, ok_host, err, fatal = _try_addkey(host, pub_key, token, secret, deadline)
-        if fatal:
-            raise KeyExchangeRejected(err)
+        data, ok_host, err, refused = _try_addkey(host, pub_key, token, secret, deadline)
         if data is not None:
             addkey_data = data
             connected_host = ok_host
             break
+        if refused:
+            refusal = err
         if err:
             last_error_msg = err
 
     if not addkey_data:
+        if refusal:
+            raise KeyExchangeRejected(refusal)
         err = f"Could not establish WireGuard key exchange with CyberGhost servers in {country_code}."
         if last_error_msg:
             err += f" ({last_error_msg})"

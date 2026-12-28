@@ -622,9 +622,10 @@ ADDKEY = {
 }
 
 
-def test_a_remembered_server_that_refuses_keys_is_replaced_once():
+@pytest.mark.parametrize("kind", [RuntimeError, runner.KeyExchangeRejected])
+def test_a_remembered_server_that_refuses_keys_is_replaced_once(kind):
     result = connect_after(
-        [RuntimeError("no key"), (ADDKEY, "b.cg-dialup.net")],
+        [kind("no key"), (ADDKEY, "b.cg-dialup.net")],
         [["a.cg-dialup.net"], ["b.cg-dialup.net"]],
         exclude_servers=["old"],
     )
@@ -637,7 +638,7 @@ def test_a_remembered_server_that_refuses_keys_is_replaced_once():
 @pytest.mark.parametrize(
     "error,hosts,options",
     [
-        ("KeyExchangeRejected", ["a.cg-dialup.net"], {}),  # the account, not the server
+        ("KeyExchangeRejected", ["a.cg-dialup.net", "b.cg-dialup.net"], {}),  # every server refused
         ("RuntimeError", ["a.cg-dialup.net", "b.cg-dialup.net"], {}),  # already hedged
         ("RuntimeError", ["a.cg-dialup.net"], {"server": "lisbon-s405-i19"}),  # the user's choice
     ],
@@ -647,6 +648,13 @@ def test_other_key_exchange_failures_do_not_select_again(error, hosts, options):
     with pytest.raises(kind, match="refused"):
         connect_after([kind("refused")], [hosts, hosts], **options)
     assert connect_after.seen[0].call_count == 1
+
+
+@pytest.mark.parametrize("second", [RuntimeError("timed out"), runner.EndpointUnavailable("unreachable")])
+def test_a_refusal_survives_a_different_second_failure(second):
+    with pytest.raises(runner.KeyExchangeRejected, match="refused"):
+        connect_after([runner.KeyExchangeRejected("refused"), second], [["a.cg-dialup.net"], ["b.cg-dialup.net"]])
+    assert connect_after.seen[1].call_count == 2
 
 
 def test_a_second_key_exchange_failure_is_final():

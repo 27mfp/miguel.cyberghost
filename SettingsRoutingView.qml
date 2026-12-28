@@ -172,12 +172,11 @@ Column {
       model: [
         { id: "cyberghost", label: "CyberGhost" },
         { id: "quad9", label: "Quad9" },
-        { id: "mullvad", label: "Mullvad" },
         { id: "cloudflare", label: "Cloudflare" }
       ]
       delegate: ChipOption {
         required property var modelData
-        width: (root.width - Style.space(18)) / 4
+        width: (root.width - Style.space(12)) / 3
         text: modelData.label
         selected: !!(root.service && root.service.dnsPreset === modelData.id)
         foreground: root.foreground

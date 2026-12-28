@@ -553,9 +553,7 @@ def _connect(
         cc, candidates = select(exclude_servers)
         try:
             return cc, *exchange_wireguard_key(candidates, pub_key, token, secret, cc, deadline, **checkpoints)
-        except KeyExchangeRejected:
-            raise
-        except RuntimeError:
+        except RuntimeError as first:
             # The remembered server can accept TCP and still refuse keys; select again without it, once.
             if server or len(candidates) != 1:
                 raise
@@ -569,6 +567,9 @@ def _connect(
                     return cc, *exchange_wireguard_key(candidates, pub_key, token, secret, cc, deadline, **checkpoints)
             except EndpointUnavailable:
                 pass  # A server did answer: do not report that none was reachable.
+            except RuntimeError:
+                if not isinstance(first, KeyExchangeRejected):
+                    raise  # Otherwise the refusal says more than the second failure.
             raise
 
     cc, addkey_data, connected_host = negotiate()

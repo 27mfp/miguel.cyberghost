@@ -43,7 +43,6 @@ DOCKER_CIDR = "172.17.0.0/16"
 DNS_PRESETS = {
     "cyberghost": (),  # Use the servers returned by /addKey (default: 10.0.0.243, 10.0.0.242, 1.1.1.1)
     "quad9": ("9.9.9.9", "149.112.112.112"),
-    "mullvad": ("194.242.2.4",),
     "cloudflare": ("1.1.1.2", "1.0.0.2"),
 }
 
