@@ -86,12 +86,28 @@ components stay where they are.
 as the only documented alias (`UK → GB` in the UI, a CLI alias in the backend).
 Adding a country in one place fails the suite until the other side matches.
 
-### Installers
+### Installation
 
-`install.sh` is the single owner of guided setup, `--uninstall` and the
-destructive `--fresh` reset; `--dry-run` plans every mode without changing
-state. `fresh-install.sh` is a deprecated wrapper that delegates to
-`install.sh --fresh` for existing documentation and bookmarks.
+The plugin ships no installer since 2.0.0. `omarchy plugin add`, `update` and
+`remove` own the lifecycle, and the setup card links the account.
+
+### Service and settings (2.0.1)
+
+Omarchy publishes the singleton service after the bar widget exists. The panel
+reads it from the widget, so a click or `summon` made before then is honoured as
+soon as the service arrives. `Service.qml` announces changed options through
+`settingChanged`; `BarWidget.qml` merges them into the widget's `shell.json`
+entry with the host's `updateEntryInline`.
+
+### Selecting a server without a session
+
+Candidates come from the server cache, the optional CLI inventory (kept for 5
+minutes; a failed lookup is not repeated for 30 seconds, unless it ran out of the
+shorter time allowed while switching) or guessed rack names. When the CLI gives
+no answer, the last server that completed a connection for the country is tried
+before the cache. It is stored in
+`~/.cache/cyberghost/lastgood.json` (mode `0600`), holds only host names, and is
+validated when read. Deleting it is safe.
 
 ## Privilege model (1.7.0)
 

@@ -42,8 +42,8 @@ python3 scripts/check_manifest.py
 python3 scripts/check_qml.py
 python3 scripts/sync-preview.py --check
 omarchy plugin validate "$PWD"
-shellcheck install.sh fresh-install.sh scripts/*.sh
-shfmt -i 2 -ci -d install.sh fresh-install.sh scripts/*.sh
+shellcheck scripts/*.sh
+shfmt -i 2 -ci -d scripts/*.sh
 git diff --check
 ```
 

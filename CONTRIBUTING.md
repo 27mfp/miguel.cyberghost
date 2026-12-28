@@ -32,8 +32,8 @@ bash scripts/test-qml.sh
 python3 scripts/check_manifest.py
 python3 scripts/check_qml.py          # needs the installed Omarchy shell
 python3 scripts/sync-preview.py --check
-shellcheck install.sh fresh-install.sh scripts/*.sh
-shfmt -i 2 -ci -d install.sh fresh-install.sh scripts/*.sh
+shellcheck scripts/*.sh
+shfmt -i 2 -ci -d scripts/*.sh
 git diff --check
 ```
 
@@ -52,9 +52,8 @@ broaden it to hide a plugin typo.
   the `cyberghost/` package, split by domain. Keep the facade contract: tests
   and `Service.qml` call `cyberghost_runner.py` and patch its module
   attributes.
-- `install.sh` owns guided setup, `--fresh`, `--uninstall` and `--dry-run`.
-  `fresh-install.sh` is a deprecated wrapper; add new behaviour to
-  `install.sh`.
+- There is no installer: `omarchy plugin add`, `update` and `remove` own the
+  lifecycle, and the setup card links the account.
 - Historical audit reports live in `docs/audits/`.
 
 ## Conventions
