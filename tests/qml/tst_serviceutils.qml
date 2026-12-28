@@ -137,6 +137,7 @@ TestCase {
     compare(ServiceUtils.formatBytes(-1), "--")
     compare(ServiceUtils.formatBytes(0), "0 B")
     compare(ServiceUtils.formatBytes(1536), "1.5 KB")
+    compare(ServiceUtils.formatBytes(1536, function(v, d) { return v.toFixed(d).replace(".", ",") }), "1,5 KB")
     compare(ServiceUtils.formatBytes(282.4 * 1024 * 1024), "282.4 MB")
     compare(ServiceUtils.formatBytes(8.2 * 1024 * 1024 * 1024), "8.20 GB")
     compare(ServiceUtils.formatRate(-1), "--")
@@ -145,8 +146,8 @@ TestCase {
 
   function test_barTooltipMatchesConnectionState() {
     compare(ServiceUtils.barTooltip({}), "CyberGhost VPN: setup incomplete — click for steps")
-    compare(ServiceUtils.barTooltip({ setupDone: true, statusUnknown: true }), "CyberGhost VPN: status unavailable — click to reconcile")
-    compare(ServiceUtils.barTooltip({ setupDone: true, legacyTunnel: true }), "CyberGhost VPN: previous helper tunnel active — click to disconnect")
+    compare(ServiceUtils.barTooltip({ setupDone: true, statusUnknown: true }), "CyberGhost VPN: status unavailable — click to recheck")
+    compare(ServiceUtils.barTooltip({ setupDone: true, legacyTunnel: true }), "CyberGhost VPN: a tunnel this plugin does not manage is active — click for details")
     compare(ServiceUtils.barTooltip({
       setupDone: true,
       connecting: true,

@@ -133,6 +133,7 @@ TestCase {
     vpn.sessionRevoked = false
     vpn.statusUnknown = false
     vpn.connecting = false
+    vpn.busy = false
     vpn.committing = false
     vpn.connected = false
     vpn.hideDetails = false
@@ -348,7 +349,7 @@ TestCase {
     vpn.connecting = true
     vpn.country = "DE"
     const dash = createTemporaryObject(factory, this)
-    compare(findChild(dash, "mapStatusText").text, "Connecting… → DE")
+    compare(findChild(dash, "mapStatusText").text, "Connecting to Germany…")
     vpn.country = "ES"
   }
 
@@ -359,6 +360,34 @@ TestCase {
     verify(cancel.visible && cancel.activeFocusOnTab)
     vpn.committing = true
     verify(!cancel.visible)
+  }
+
+  function test_startingAConnectionDoesNotMoveThePanel() {
+    const dash = createTemporaryObject(factory, this)
+    waitForRendering(dash)
+    const before = dash.implicitHeight
+    vpn.connecting = true
+    verify(findChild(dash, "cancelConnection").visible)
+    waitForRendering(dash)
+    compare(dash.implicitHeight, before)
+  }
+
+  function test_hoveringExplainsTheControls() {
+    const dash = createTemporaryObject(factory, this)
+    mouseMove(findChild(dash, "vpnPrimaryAction"), 5, 5)
+    const tip = findChild(dash, "vpnPrimaryActionTip")
+    tryVerify(function() { return tip.visible })
+    compare(tip.text, "Connect (t)")
+    compare(dash.headerPillText, "Not protected")
+  }
+
+  function test_destinationsLookUnavailableWhileBusy() {
+    const dash = createTemporaryObject(factory, this)
+    const chip = findChild(dash, "quickChipPT")
+    compare(chip.opacity, 1)
+    vpn.busy = true
+    verify(chip.opacity < 1)
+    verify(!findChild(dash, "worldMap").interactive)
   }
 
   function test_revokedSessionOpensRelinkAndClearsAfterRecovery() {

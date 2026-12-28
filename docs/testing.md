@@ -22,10 +22,10 @@ The old `tests/test_runner.py` is split into domain-focused files. `tests/runner
 
 ## Commands
 
-Use Python 3.9 or newer for the suite. Prefer `python3 -m pytest -q` over a global `pytest` executable, which may belong to a different interpreter. If the system Python has no test dependencies, use isolated environments:
+Use Python 3.10 or newer for the suite. Prefer `python3 -m pytest -q` over a global `pytest` executable, which may belong to a different interpreter. If the system Python has no test dependencies, use isolated environments:
 
 ```bash
-uv run --no-project --python 3.9 --with pytest --with requests python -m pytest -q
+uv run --no-project --python 3.10 --with pytest --with requests python -m pytest -q
 uv run --no-project --python 3.14 --with pytest --with requests python -m pytest -q
 ```
 
@@ -70,7 +70,7 @@ Quickshell maps the shell root to `qs` at runtime. `scripts/check_qml.py` create
 
 The checker fails new/project diagnostics. It records a narrow allowlist of known host metadata limitations: exact dynamic `QObject` members used by Omarchy's style/bar/loader APIs and the missing `QProcess::ExitStatus` annotation. This is **not warning-free lint**. Full diagnostics are saved to a uniquely created temporary JSON file; missing imports, project-property errors and misspelled host members are not exempted. The exception policy has its own regression test.
 
-CI runs Python 3.9/3.12/3.14 tests (with coverage reporting), Ruff lint/format, mypy, shell syntax/ShellCheck, `shfmt -i 2 -ci`, standalone manifest and preview-sync validation, QML parsing and Qt behavior tests. When the Omarchy validator is installed it also runs the host validator; otherwise CI reports that limitation explicitly. Native import linting requires the installed target shell and is a separate local gate—not a claim made by Ubuntu's test doubles.
+CI runs Python 3.10/3.12/3.14 tests (with coverage reporting), Ruff lint/format, mypy, shell syntax/ShellCheck, `shfmt -i 2 -ci`, standalone manifest and preview-sync validation, QML parsing and Qt behavior tests. When the Omarchy validator is installed it also runs the host validator; otherwise CI reports that limitation explicitly. Native import linting requires the installed target shell and is a separate local gate—not a claim made by Ubuntu's test doubles.
 
 ## Refactor baseline (1.6.0)
 

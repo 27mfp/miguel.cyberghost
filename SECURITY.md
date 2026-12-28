@@ -18,8 +18,8 @@ Include, when you can:
 
 - affected version (`manifest.json` / the release tag) and Omarchy/Qt version;
 - the smallest reproduction, with mocked or redacted account data;
-- which boundary is affected: QML/IPC, the Python runner, NetworkManager, or
-  the installer/cleanup scripts;
+- which boundary is affected: QML/IPC, the Python runner, or
+  NetworkManager;
 - expected and observed behaviour, and whether a privileged file was involved.
 
 Reports are acknowledged as soon as possible. This is a volunteer project with
@@ -29,8 +29,7 @@ no bug-bounty programme and no guaranteed response time.
 
 Only the release line containing the most recent published version receives
 security fixes. See the [latest release](https://github.com/27mfp/miguel.cyberghost/releases/latest)
-for the supported version. Pre-1.7 root helpers are deprecated. See
-[INSTALLER.md](INSTALLER.md) for their removal window.
+for the supported version.
 
 ## Security model and known limits
 
@@ -41,13 +40,11 @@ for the supported version. Pre-1.7 root helpers are deprecated. See
   account password is used for registration and is never persisted. The
   vendor CLI's `config.ini` is only read.
 - The WireGuard private key reaches NetworkManager over stdin, never argv.
-- IPC is limited to the `miguel.cyberghost` bar widget and only the elected
-  first widget on a monitor answers.
+- IPC is limited to the `miguel.cyberghost` target, which the single service
+  owns.
 - **There is no kill switch and no leak-protection claim.** A NetworkManager
   restart ends the tunnel rather than silently restoring it. DNS and routing
   behaviour depend on the host's NetworkManager/resolved configuration.
-- The legacy cleanup script only removes files it can positively recognize;
-  customized Polkit rules and historical WireGuard configs are preserved.
 
 ## Out of scope
 

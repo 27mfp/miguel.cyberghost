@@ -97,6 +97,10 @@ Item {
 
     signal clicked()
 
+    Accessible.role: Accessible.Button
+    Accessible.name: label + (failed ? ": failed" : (verified ? ": verified" : ": not checked"))
+    Accessible.onPressAction: pill.clicked()
+
     height: Style.space(22)
     radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : 0
     color: failed

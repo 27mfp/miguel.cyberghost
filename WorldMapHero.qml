@@ -34,6 +34,10 @@ Item {
   readonly property var destNode: WorldMap.nodeFor(activeCode)
   readonly property var origNode: WorldMap.nodeFor(originCode)
 
+  // Clicks are ignored while an operation runs, so the map must not look clickable.
+  readonly property bool interactive: !!service && !service.busy && !service.statusUnknown
+  onInteractiveChanged: if (!interactive) hoveredCode = ""
+
   property string hoveredCode: ""
   readonly property var hoverNode: hoveredCode ? WorldMap.nodeFor(hoveredCode) : null
 
@@ -61,18 +65,20 @@ Item {
     return activeCode + rack
   }
 
+  readonly property string destNodeName: service ? Countries.countryName(service.country) : ""
+
   readonly property string statusPillText: {
     if (service && service.statusUnknown) return Translations.t("switch.unknown", uiLanguage)
     if (service && service.cancelling) return Translations.t("switch.cancelling", uiLanguage)
     if (connecting) {
-      if (service.disconnecting) return "Disconnecting…"
-      return Translations.t("switch.connecting", uiLanguage) + " → " + service.country
+      if (service.disconnecting) return Translations.t("status.disconnecting", uiLanguage)
+      return Translations.t("status.connectingTo", uiLanguage, destNodeName)
     }
     var city = (connected && service && service.publicCity && !service.hideDetails)
       ? service.publicCity
       : destNode.city
     if (!connected) {
-      return city + " · Ready"
+      return city + " · " + Translations.t("status.off", uiLanguage)
     }
     var parts = [city]
     if (activeServerShort) parts.push(activeServerShort)
@@ -320,13 +326,14 @@ Item {
     // Interactive click-to-connect + hover country detector
     MouseArea {
       anchors.fill: parent
+      enabled: root.interactive
       hoverEnabled: true
       cursorShape: root.hoveredCode ? Qt.PointingHandCursor : Qt.ArrowCursor
 
       onPositionChanged: function(mouse) {
         var nx = (mouse.x - root.offsetX) / root.mapScale
         var ny = (mouse.y - root.offsetY) / root.mapScale
-        root.hoveredCode = WorldMap.nearestCountry(nx, ny, 42)
+        root.hoveredCode = WorldMap.nearestCountry(nx, ny, 48)
       }
       onExited: root.hoveredCode = ""
       onClicked: function(mouse) {

@@ -5,6 +5,9 @@
   "version": "2.0.1",
   "author": "Miguel",
   "license": "MIT",
+  "homepage": "https://github.com/27mfp/miguel.cyberghost",
+  "repository": "https://github.com/27mfp/miguel.cyberghost",
+  "keywords": ["vpn", "wireguard", "cyberghost", "privacy", "network"],
   "description": "Theme-adaptive CyberGhost WireGuard tunnel instrument with live vector map, throughput sparkline, split-tunneling, and 4-pill leak audit.",
   "kinds": [
     "service",
@@ -69,14 +72,16 @@
       },
       {
         "key": "barStyle",
-        "type": "string",
+        "type": "enum",
+        "options": ["icon", "pill", "throughput", "ping"],
         "label": "Bar indicator style",
         "description": "Choose icon, pill, throughput, or ping display in the Omarchy bar.",
         "defaultValue": "pill"
       },
       {
         "key": "accentMode",
-        "type": "string",
+        "type": "enum",
+        "options": ["theme", "brand"],
         "label": "Accent color mode",
         "description": "Follow the active Omarchy theme accent or use CyberGhost Gold.",
         "defaultValue": "theme"
@@ -111,7 +116,8 @@
       },
       {
         "key": "dnsPreset",
-        "type": "string",
+        "type": "enum",
+        "options": ["cyberghost", "quad9", "cloudflare", "custom"],
         "label": "Tunnel DNS preset",
         "description": "cyberghost, quad9, cloudflare, or custom.",
         "defaultValue": "cyberghost"

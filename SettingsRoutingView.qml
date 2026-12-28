@@ -321,6 +321,12 @@ Column {
     property string fontFamily: Style.font.family
     signal clicked()
 
+    Accessible.role: Accessible.RadioButton
+    Accessible.name: text
+    Accessible.checkable: true
+    Accessible.checked: selected
+    Accessible.onPressAction: chip.clicked()
+
     height: Style.space(26)
     radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : 0
     color: selected ? Qt.rgba(accent.r, accent.g, accent.b, 0.16) : Qt.rgba(foreground.r, foreground.g, foreground.b, 0.04)
@@ -353,6 +359,13 @@ Column {
     property color accent: Commons.Color.accent
     property string fontFamily: Style.font.family
     signal toggled()
+
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: label
+    Accessible.description: detail
+    Accessible.checkable: true
+    Accessible.checked: checked
+    Accessible.onPressAction: rowBox.toggled()
 
     height: Math.max(Style.space(38), innerCol.implicitHeight + Style.space(12))
     radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(8)) : 0

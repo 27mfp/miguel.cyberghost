@@ -18,6 +18,8 @@
 - **Revoked session:** When no server can be reached because CyberGhost revoked the session (error 2101), say so and offer to relink (#16, #25).
 - **Speed:** Answer status and readiness checks in parallel and reuse a recent CLI inventory instead of starting the CLI again. Ask the account's server list first, and start the CLI only when that list has no answer or for torrent and streaming servers.
 - **Destination and Wi-Fi:** Keep the country picker in step with favourites, IPC and the map, and read the Wi-Fi name from the active access point rather than the connection profile.
+- **Bar icon:** Show the state in a tooltip, give press feedback, and keep a steady width while the throughput changes.
+- **Panel polish:** Explain the header buttons, power switch and favourite chips in tooltips. Cancelling no longer moves the panel, destinations are inactive while the VPN is busy, and "Not protected" replaces "Ready". Transfer figures follow Omarchy's language, and controls have names for screen readers.
 - **Panel:** Show the requested country while switching, clear previous audit indicators at activation, and improve keyboard navigation, privacy masking and compact layouts.
 
 ## 2.0.0 — 2026-12-07

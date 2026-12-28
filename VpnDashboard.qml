@@ -116,9 +116,9 @@ Item {
     if (service.statusUnknown) return Translations.t("switch.unknown", uiLanguage)
     if (service.cancelling) return Translations.t("switch.cancelling", uiLanguage)
     if (service.connecting) return "WG · " + Translations.t("switch.connecting", uiLanguage)
-    if (service.disconnecting) return "WG · Stopping…"
+    if (service.disconnecting) return "WG · " + Translations.t("status.disconnecting", uiLanguage)
     if (service.connected) return "WG · " + formatUptime(service.uptimeSec)
-    return "WG · Standby"
+    return Translations.t("status.off", uiLanguage)
   }
 
   readonly property var quickChips: {
@@ -224,7 +224,7 @@ Item {
           glyph: ""
           active: false
           enabled: !root.service.busy
-          tooltip: "Hop IP & rotate WireGuard key (n)"
+          tooltip: "Hop to another server (n)"
           foreground: root.foreground
           accent: root.accent
           fontFamily: root.fontFamily
@@ -294,11 +294,25 @@ Item {
             }
           }
 
+          Accessible.role: Accessible.CheckBox
+          Accessible.name: "VPN"
+          Accessible.checkable: true
+          Accessible.checked: checked
+          Accessible.onPressAction: if (toggleMouse.enabled) root.toggleRequested()
+
           MouseArea {
+            id: toggleMouse
             anchors.fill: parent
             enabled: (!root.service.busy && !root.service.statusUnknown) || (root.service.connecting && !root.service.cancelling && !root.service.committing)
-            cursorShape: Qt.PointingHandCursor
+            hoverEnabled: true
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: root.toggleRequested()
+          }
+          PanelToolTip {
+            objectName: "vpnPrimaryActionTip"
+            visible: toggleMouse.containsMouse
+            text: root.service.connecting ? "Cancel connection (t)" : (root.service.connected ? "Disconnect (t)" : "Connect (t)")
+            fontFamily: root.fontFamily
           }
         }
       }
@@ -312,16 +326,6 @@ Item {
       foreground: root.foreground
       accent: root.accent
       fontFamily: root.fontFamily
-    }
-
-    Button {
-      objectName: "cancelConnection"
-      focusable: true
-      visible: !!(root.service && root.service.connecting && !root.service.cancelling && !root.service.committing)
-      text: Translations.t("switch.cancel", root.uiLanguage)
-      fontFamily: root.fontFamily
-      foreground: root.foreground
-      onClicked: root.service.cancelConnect()
     }
 
     Column {
@@ -415,6 +419,7 @@ Item {
       // 2. Hero Interactive World Map (142px)
       WorldMapHero {
         id: worldMap
+        objectName: "worldMap"
         uiLanguage: root.uiLanguage
         width: parent.width
         service: root.service
@@ -424,6 +429,23 @@ Item {
         reduceMotion: root.reduceMotion
         onCountryClicked: function(code) {
           root.service.connectTo(code)
+        }
+
+        // Over the map, so starting a connection does not move the panel.
+        Button {
+          objectName: "cancelConnection"
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(8)
+          focusable: true
+          bordered: true
+          visible: !!(root.service && root.service.connecting && !root.service.cancelling && !root.service.committing)
+          text: Translations.t("switch.cancel", root.uiLanguage)
+          fontFamily: root.fontFamily
+          fontSize: Style.font.caption
+          foreground: root.foreground
+          background: Commons.Color.popups.background
+          onClicked: root.service.cancelConnect()
         }
       }
 
@@ -542,6 +564,9 @@ Item {
                 MouseArea {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
+                  Accessible.role: Accessible.Button
+                  Accessible.name: "Check public IP"
+                  Accessible.onPressAction: clicked(null)
                   onClicked: {
                     if (!root.service.connected || root._connectedRouteFailed || root._ipConsentRequired) {
                       root.confirmOffTunnelIp = true
@@ -574,6 +599,9 @@ Item {
                 MouseArea {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
+                  Accessible.role: Accessible.Button
+                  Accessible.name: "Confirm the check outside the tunnel"
+                  Accessible.onPressAction: clicked(null)
                   onClicked: {
                     root.confirmOffTunnelIp = false
                     root.service.refreshIpInfo(true, true)
@@ -602,6 +630,9 @@ Item {
                 MouseArea {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
+                  Accessible.role: Accessible.Button
+                  Accessible.name: "Cancel the check"
+                  Accessible.onPressAction: clicked(null)
                   onClicked: root.confirmOffTunnelIp = false
                 }
               }
@@ -614,6 +645,9 @@ Item {
               width: Style.space(220)
               visible: !root.service.hideDetails && root.service.publicIp !== ""
               cursorShape: Qt.PointingHandCursor
+              Accessible.role: Accessible.Button
+              Accessible.name: "Copy IP"
+              Accessible.onPressAction: clicked(null)
               onClicked: root.copyIp()
             }
 
@@ -821,7 +855,13 @@ Item {
             model: root.quickChips
             delegate: Rectangle {
               id: quickChip
+              objectName: "quickChip" + modelData
               required property string modelData
+              readonly property bool available: !root.service.busy && !root.service.statusUnknown
+              opacity: available ? 1 : 0.5
+              Accessible.role: Accessible.Button
+              Accessible.name: Countries.countryName(modelData)
+              Accessible.onPressAction: root.service.connectTo(modelData)
               readonly property bool isSelected: quickChip.modelData === (root.service.connected && root.service.activeCountry ? root.service.activeCountry : root.service.country)
               readonly property int rttMs: root.service.countryRtts && root.service.countryRtts[quickChip.modelData]
                 ? root.service.countryRtts[quickChip.modelData].rtt_ms : 0
@@ -830,7 +870,7 @@ Item {
               radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : 0
               color: quickChip.isSelected
                 ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.16)
-                : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.045)
+                : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, chipMouse.containsMouse && quickChip.available ? 0.10 : 0.045)
               border.width: 1
               border.color: quickChip.isSelected
                 ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.48)
@@ -867,10 +907,19 @@ Item {
                 }
               }
 
+              PanelToolTip {
+                visible: chipMouse.containsMouse
+                text: Countries.countryName(quickChip.modelData)
+                  + (root.service.favoriteCountries.indexOf(quickChip.modelData) >= 0 ? " · right-click to unpin" : " · right-click to pin")
+                fontFamily: root.fontFamily
+              }
+
               MouseArea {
+                id: chipMouse
                 anchors.fill: parent
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                cursorShape: quickChip.available ? Qt.PointingHandCursor : Qt.ArrowCursor
                 onClicked: function(mouse) {
                   if (mouse.button === Qt.RightButton) {
                     root.service.toggleFavorite(quickChip.modelData)
@@ -932,6 +981,16 @@ Item {
       : (hmouse.containsMouse ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.10) : "transparent")
     border.width: active ? 1 : 0
     border.color: Qt.rgba(accent.r, accent.g, accent.b, 0.35)
+    opacity: enabled ? 1 : 0.45
+    Accessible.role: Accessible.Button
+    Accessible.name: tooltip
+    Accessible.onPressAction: hbtn.clicked()
+
+    PanelToolTip {
+      visible: hmouse.containsMouse && hbtn.tooltip !== ""
+      text: hbtn.tooltip
+      fontFamily: hbtn.fontFamily
+    }
 
     Text {
       anchors.centerIn: parent
