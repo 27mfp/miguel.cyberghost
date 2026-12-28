@@ -2,7 +2,8 @@
 # `requests`, which Omarchy installs as python-requests; it is listed here so
 # CI and Dependabot track it.
 # mypy 1.20+ cannot run on Python 3.9.
-mypy==1.19.1
+mypy==1.19.1; python_version < "3.10"
+mypy==2.5.0; python_version >= "3.10"
 pytest>=8,<10; python_version < "3.10"
 pytest>=9.2.0,<10; python_version >= "3.10"
 pytest-cov>=7.1.0,<8
