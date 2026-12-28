@@ -64,7 +64,8 @@ def test_nm_profile_args_with_split_tunnel_preserves_full_allowed_ips_and_ipv6_t
 
 def test_dns_presets_resolve_and_bind_exclusively():
     assert runner.resolve_dns_servers({}, "quad9") == "9.9.9.9, 149.112.112.112"
-    assert runner.resolve_dns_servers({}, "mullvad") == "194.242.2.4"
+    # Closed in November 2026: an old caller gets working DNS instead.
+    assert runner.resolve_dns_servers({}, "mullvad") == "10.0.0.243, 10.0.0.242, 1.1.1.1"
     assert runner.resolve_dns_servers({}, "cloudflare") == "1.1.1.2, 1.0.0.2"
     assert runner.resolve_dns_servers({}, "custom", custom_dns="9.9.9.11") == "9.9.9.11"
     assert runner.resolve_dns_servers({}, "cyberghost") == "10.0.0.243, 10.0.0.242, 1.1.1.1"
@@ -141,10 +142,10 @@ def test_invalid_or_failed_provider_response_does_not_offer_teardown(status):
     assert type(failure.value) is RuntimeError
 
 
-@pytest.mark.parametrize("second_status", [200, 403])
-def test_hedged_auth_rejection_waits_only_for_inflight_peer(second_status):
+@pytest.mark.parametrize("second_status", [200, 403, 503])
+def test_a_refusal_is_reported_only_when_no_server_accepts(second_status):
     second_started = threading.Event()
-    hosts = [f"lisbon-s401-i{i}.cg-dialup.net" for i in range(1, 4)]
+    hosts = [f"lisbon-s401-i{i}.cg-dialup.net" for i in range(1, 3)]
 
     def reply(url, *args, **kwargs):
         if hosts[0] in url:
@@ -160,9 +161,22 @@ def test_hedged_auth_rejection_waits_only_for_inflight_peer(second_status):
         if second_status == 200:
             assert runner.exchange_wireguard_key(*args)[1] == hosts[1]
         else:
-            with pytest.raises(RuntimeError, match="Link account"):
+            with pytest.raises(runner.KeyExchangeRejected, match="Link account"):
                 runner.exchange_wireguard_key(*args)
         assert exchange.call_count == 2
+
+
+@pytest.mark.parametrize("accepted", [2, 3, 4])
+def test_servers_that_refuse_the_account_do_not_hide_one_that_accepts_it(accepted):
+    hosts = [f"madrid-s40{i}-i01.cg-dialup.net" for i in range(1, 5)]
+
+    def reply(url, *args, **kwargs):
+        body = json.dumps({"status": "OK", "server_key": SAMPLE_PUB}).encode()
+        return runner.HttpResponse(200 if hosts[accepted - 1] in url else 401, {}, body)
+
+    with mock.patch.object(runner, "api_get", side_effect=reply) as exchange:
+        _, host = runner.exchange_wireguard_key(hosts, SAMPLE_PUB, "tok", "sec", "ES", time.monotonic() + 5)
+    assert (host, exchange.call_count) == (hosts[accepted - 1], accepted)
 
 
 @pytest.mark.parametrize("condition", ["tunnel", "outside", "competing", "foreign", "empty"])

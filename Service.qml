@@ -178,7 +178,8 @@ Item {
     if (s.splitLan !== undefined) splitLan = !!s.splitLan
     if (s.splitTailscale !== undefined) splitTailscale = !!s.splitTailscale
     if (s.splitDocker !== undefined) splitDocker = !!s.splitDocker
-    if (s.dnsPreset) dnsPreset = String(s.dnsPreset)
+    // Mullvad closed its public DNS in November 2026; a saved choice would leave the tunnel without DNS.
+    if (s.dnsPreset) dnsPreset = s.dnsPreset === "mullvad" ? "cyberghost" : String(s.dnsPreset)
     if (s.activeProfile) activeProfile = String(s.activeProfile)
     if (s.persistConnection !== undefined) persistConnection = !!s.persistConnection
     if (s.autoConnectUntrustedWifi !== undefined) autoConnectUntrustedWifi = !!s.autoConnectUntrustedWifi

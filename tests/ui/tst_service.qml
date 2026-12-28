@@ -168,6 +168,14 @@ TestCase {
     verify(!svc.pendingSwitch && !svc.busy && !svc.cancelling)
   }
 
+  function test_savedMullvadPresetFallsBackToCyberGhost() {
+    var svc = createTemporaryObject(factory, this)
+    svc.applySettings({ dnsPreset: "quad9" })
+    compare(svc.dnsPreset, "quad9")
+    svc.applySettings({ dnsPreset: "mullvad" })
+    compare(svc.dnsPreset, "cyberghost")
+  }
+
   function test_namedProfilesConfigureRoutingAndDns() {
     var svc = createTemporaryObject(factory, this)
     svc.applyProfile("cafe-strict", false)

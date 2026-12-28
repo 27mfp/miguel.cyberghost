@@ -113,7 +113,7 @@
         "key": "dnsPreset",
         "type": "string",
         "label": "Tunnel DNS preset",
-        "description": "cyberghost, quad9, mullvad, cloudflare, or custom.",
+        "description": "cyberghost, quad9, cloudflare, or custom.",
         "defaultValue": "cyberghost"
       },
       {
