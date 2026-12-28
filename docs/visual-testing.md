@@ -6,7 +6,7 @@ The opt-in fixture loads the production `Panel.qml` and its components inside th
 
 ## Run
 
-Requires Omarchy, `wtype`, `grim`, `wl-copy`, `wl-paste` and Python 3.9+. This temporarily installs a separate panel plugin and manipulates desktop focus. Do not type real credentials into the preview.
+Requires Omarchy, `wtype`, `grim`, `wl-copy`, `wl-paste` and Python 3.10+. This temporarily installs a separate panel plugin and manipulates desktop focus. Do not type real credentials into the preview.
 
 ```bash
 bash scripts/visual-preview.sh --install
