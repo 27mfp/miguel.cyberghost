@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-from .constants import MAX_HTTP_RESPONSE_BYTES
+from .constants import INTERFACE, MAX_HTTP_RESPONSE_BYTES
 
 
 class HttpError(OSError):
@@ -118,9 +118,6 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def _create_socket(self, target: str) -> socket.socket:
         source_addr = getattr(self, "source_address", None)
-        if self._bind_interface is None and not self._ipv4_only:
-            return socket.create_connection((target, self.port), self.timeout, source_addr)
-
         so_bindtodevice: int | None = None
         ifname = b""
         if self._bind_interface is not None:
@@ -134,6 +131,9 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
         infos = socket.getaddrinfo(target, self.port, family, socket.SOCK_STREAM)
         if not infos:
             raise OSError(f"No address records for {target}")
+
+        # The tunnel traps IPv6, where each address would burn a full connect timeout first.
+        infos.sort(key=lambda info: info[0] != socket.AF_INET)
 
         last_exc: OSError | None = None
         for af, socktype, proto, _canonname, sa in infos:
@@ -208,6 +208,15 @@ def _read_http_response_bounded(
     return b"".join(chunks)
 
 
+def _tunnel_index() -> str:
+    """Kernel index of the VPN interface; NetworkManager creates a new one for every connection."""
+    try:
+        with open(f"/sys/class/net/{INTERFACE}/ifindex", encoding="ascii") as stream:
+            return stream.read().strip()
+    except OSError:
+        return ""
+
+
 class KeepAliveHTTPSPool:
     """Small thread-safe keep-alive pool keyed by (canonical_host, port, connect_host)."""
 
@@ -217,6 +226,15 @@ class KeepAliveHTTPSPool:
         self._lock = threading.Lock()
         self._pool: dict[tuple[str, int, str | None], list[tuple[PinnedHTTPSConnection, float]]] = {}
         self._ssl_ctx: ssl.SSLContext | None = None
+        self._tunnel = _tunnel_index()
+
+    def _drop_stale_connections(self) -> str:
+        """Connections opened before the tunnel came, went or was replaced only time out."""
+        tunnel = _tunnel_index()
+        if tunnel != self._tunnel:
+            self._tunnel = tunnel
+            self.close_all()
+        return tunnel
 
     def _context(self) -> ssl.SSLContext:
         with self._lock:
@@ -323,6 +341,7 @@ class KeepAliveHTTPSPool:
             connect_timeout = read_timeout = float(timeout)
 
         key = (host.lower(), port, connect_host)
+        tunnel = self._drop_stale_connections()
         ssl_ctx = self._context()
 
         # Try a pooled connection once; if the server closed an idle socket, retry cleanly on a fresh one.
@@ -366,6 +385,7 @@ class KeepAliveHTTPSPool:
                     effective_reuse
                     and not raw_resp.will_close
                     and resp_headers.get("Connection", "").lower() != "close"
+                    and tunnel == _tunnel_index()  # it may have changed during this request
                 )
                 if should_keep:
                     self._checkin(key, conn)

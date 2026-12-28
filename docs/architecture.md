@@ -99,22 +99,29 @@ soon as the service arrives. `Service.qml` announces changed options through
 `settingChanged`; `BarWidget.qml` merges them into the widget's `shell.json`
 entry with the host's `updateEntryInline`.
 
-### Selecting a server without a session
+### Selecting a server
 
-Candidates come from the server cache, the optional CLI inventory (kept for 5
-minutes; a failed lookup is not repeated for 30 seconds, unless it ran out of the
-shorter time allowed while switching) or guessed rack names. When the CLI gives
-no answer, the last server that completed a connection for the country is tried
-before the cache. It is stored in
+With a session, the account's live list is asked first. The optional CLI, which
+takes most of a second to start, is asked only when that list has no answer, or
+for torrent and streaming servers. Its inventory is kept for 5 minutes, and a
+failed lookup is not repeated for 30 seconds, unless it ran out of the shorter
+time allowed while switching. When neither answers, the last server that
+completed a connection for the country is tried before the cache. It is stored in
 `~/.cache/cyberghost/lastgood.json` (mode `0600`), holds only host names, and is
-validated when read. Deleting it is safe.
+validated when read. Its last entry is the most recent connection, which tells a
+restarted daemon what the tunnel uses. Deleting it is safe.
+
+While a tunnel is active, a new connection offers the tunnel's own key, read from
+NetworkManager. A CyberGhost server keeps one key per device: a different key on
+the same server drops the tunnel that is carrying the exchange. Disconnecting
+starts over with a fresh key.
 
 ## Privilege model (1.7.0)
 
 The tunnel is a NetworkManager WireGuard connection that the runner creates **as the desktop user**. This is the model Omarchy's own network panel uses: NetworkManager's Polkit policy (`network-control`, `settings.modify.own`) authorizes the change. On Omarchy those are granted to the active session, and where a system requires `auth`, Omarchy's in-shell Polkit agent asks. Nothing is installed as root and no plugin code ever runs as root.
 
 - **Profile:** `nmcli connection add save no ...` with a fixed per-user UUID, `connection.permissions user:<name>`, `autoconnect no`, and interface `cyberghost`. It is never written to `/etc/NetworkManager/system-connections`.
-- **Secret handling:** the per-session X25519 private key is generated in Python (RFC 7748) and sent through `nmcli connection edit` on stdin, following Omarchy's rule that argv is world-readable. `save temporary` keeps it in memory.
+- **Secret handling:** the X25519 private key is generated in Python (RFC 7748), kept while switching and replaced after a disconnect, and sent through `nmcli connection edit` on stdin, following Omarchy's rule that argv is world-readable. `save temporary` keeps it in memory.
 - **Routing:** `allowed-ips=0.0.0.0/0;::/0` lets NetworkManager's WireGuard auto-default-route install the same fwmark and policy-table routing that `wg-quick` used. `ipv6.method link-local` is required for the `::/0` route to exist, so IPv6 cannot bypass the tunnel.
 - **DNS:** VPN servers go on the tunnel link with the `~.` routing domain and a negative `dns-priority`, making it the exclusive resolver in systemd-resolved. If the user picked a provider with `omarchy dns`, NetworkManager's global DNS overrides per-connection DNS by design. When resolved uses its stub and no link has a default DNS route or a root routing domain, the audit checks that every configured global resolver routes via the tunnel. The panel labels this “DNS global”, not “DNS ~.”. This is a local route check, not proof of where every query went: split DNS for specific domains and applications using their own resolvers are outside its scope.
 - **Lifecycle:** connect removes any previous session of our profile, then runs add → key → `--wait` up → verify `activated` and the interface. Every failure rolls back with down and delete, followed by verification that the profile and interface are gone. Disconnect is the same removal. `nmcli` exit 10 (not found) makes it idempotent.

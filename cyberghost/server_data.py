@@ -260,7 +260,8 @@ def remember_last_good(country_code, server):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with _CACHE_LOCK:
             state = _read_last_good()
-            state[country] = name
+            state.pop(country, None)
+            state[country] = name  # last in the file: the most recent connection
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".lg_")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -283,6 +284,13 @@ def last_good_server(country_code):
     with _CACHE_LOCK:
         state = _read_last_good()
     return state.get(country)
+
+
+def last_connection():
+    """(country, server) of the most recent connection, or empty strings."""
+    with _CACHE_LOCK:
+        state = _read_last_good()
+    return next(reversed(state.items()), ("", ""))
 
 
 def remember_servers(country_code, names, detailed=None):

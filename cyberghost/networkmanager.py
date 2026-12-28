@@ -42,7 +42,7 @@ from .validation import (
     validate_server_selector,
     validate_wireguard_key,
 )
-from .wireguard import generate_wireguard_keys
+from .wireguard import generate_wireguard_keys, wireguard_public_key
 
 NM_SPLIT_ROUTE_TABLE = 51820
 
@@ -349,6 +349,10 @@ def nm_profile_args(
         args += [
             "ipv4.route-table",
             str(NM_SPLIT_ROUTE_TABLE),
+            # NetworkManager puts the default route in a table it numbers itself, so the
+            # priority-5255 rules need these routes or the queries leave by the LAN.
+            "ipv4.routes",
+            ", ".join(f"{dns_ip}/32" for dns_ip in CYBERGHOST_DNS_SERVERS),
             "ipv4.routing-rules",
             ", ".join(routing_rules),
         ]
@@ -361,6 +365,17 @@ def nm_profile_args(
             args += [f"{family}.dns", ",".join(servers), f"{family}.dns-search", "~."]
             args += [f"{family}.dns-priority", str(NM_DNS_PRIORITY)]
     return args
+
+
+def nm_active_key():
+    """Private key of the active tunnel, or "" when there is none to keep."""
+    if not interface_operstate():
+        return ""
+    try:
+        shown = nmcli(["-s", "-g", "wireguard.private-key", "connection", "show", "uuid", connection_uuid()], timeout=5)
+        return validate_wireguard_key(shown.stdout.strip()) if shown.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError):
+        return ""
 
 
 def nm_activate(profile_args, private_key, ip_binary, deadline, *, persist=False):
@@ -493,7 +508,9 @@ def _connect(
 
     account = load_account(config_path)
     token, secret = account["token"], account["secret"]
-    priv_key, pub_key = generate_wireguard_keys()
+    # A second key on the same server makes it drop the first, cutting the tunnel this exchange runs through.
+    current_key = "" if _retry_activation else nm_active_key()
+    priv_key, pub_key = (current_key, wireguard_public_key(current_key)) if current_key else generate_wireguard_keys()
 
     def remove_current():
         problems = nm_remove_profile(ip_binary, activation_path=_retry_activation)
@@ -829,10 +846,14 @@ def run_integrity_audit(expected_country="", cached_ip_info=None, fetch_ip=False
         if rd.returncode == 0:
             text = rd.stdout or ""
             dns_ok = "~." in text.split()
-            m = re.search(r"Current DNS Server:\s*(\S+)", text)
+            m = re.search(r"Current DNS Server:\s*([^\s#%]+)", text)
             dns_detail = m.group(1) if m else ("~." if dns_ok else "no ~.")
             if dns_ok:
                 dns_mode = "link"
+                if m:
+                    dns_ok = False  # until its route is verified
+                    rs = run_bounded([str(ip_bin), "-j", "route", "get", dns_detail], timeout=3, max_output_bytes=8192)
+                    dns_ok = rs.returncode == 0 and json.loads(rs.stdout)[0].get("dev") == INTERFACE
             elif ip_bin and _global_dns_via_tunnel(resolvectl, ip_bin):
                 dns_mode = "global"
                 dns_detail = "global"

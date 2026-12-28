@@ -226,12 +226,11 @@ def test_expired_session_never_calls_the_api():
     assert candidates == ["lisbon-s407-i01.cg-dialup.net"]
 
 
-def test_vendor_cli_inventory_still_wins():
-    session = {"jwt": make_jwt(4_000_000_000)}
+def test_vendor_cli_answers_when_the_account_list_cannot():
     live = [{"city": "Lisbon", "instance": "lisbon-s405-i19", "server": "lisbon-s405-i19", "load": 12}]
     with mock.patch.object(runner, "get_servers_for_country", return_value=live):
-        with mock.patch.object(runner, "api_request", side_effect=AssertionError("CLI inventory wins")):
-            _, candidates = runner.select_native_candidates("PT", session=session)
+        with mock.patch.object(runner, "api_request", side_effect=AssertionError("no session to ask with")):
+            _, candidates = runner.select_native_candidates("PT", session=None)
     assert candidates == ["lisbon-s405-i19.cg-dialup.net"]
 
 
@@ -520,3 +519,15 @@ def test_last_good_file_round_trip_ignores_tampering_and_cleans_up(isolated_home
     with mock.patch.object(runner.os, "replace", side_effect=OSError("disk full")):
         runner.remember_last_good("PT", "lisbon-s405-i19")
     assert not [name for name in os.listdir(os.path.dirname(path)) if name.startswith(".lg_")]
+
+
+@pytest.mark.parametrize(("server_type", "runs"), [("traffic", 0), ("streaming", 1)])
+def test_the_cli_is_only_started_for_what_the_account_list_cannot_answer(server_type, runs):
+    row = {"server": "lisbon-s405-i19", "city": "Lisbon", "load": 1}
+    with (
+        mock.patch.object(runner, "get_servers_for_country", return_value=[row]) as cli,
+        mock.patch.object(runner, "live_server_inventory", return_value=["lisbon-s406-i06"]),
+    ):
+        _, hosts = runner.select_native_candidates("PT", server_type, session={"jwt": "x"})
+    assert cli.call_count == runs
+    assert hosts == ["lisbon-s405-i19.cg-dialup.net" if runs else "lisbon-s406-i06.cg-dialup.net"]

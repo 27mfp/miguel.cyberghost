@@ -9,8 +9,13 @@
 - **Saved preferences:** Write favourites, privacy, routing, DNS, profile and appearance choices to the bar entry. They were announced but never written, so a shell restart lost them. The default routing is now labelled Fast Local, which is what it does. An intentionally empty favourites list is kept. Thanks to @GeorgeRodgers for #20.
 - **Opening the panel:** Open from the bar icon and `summon` even when Omarchy publishes the service after the widget (#9), without starting a second daemon. Thanks to @GeorgeRodgers for #10.
 - **Server selection:** With neither a live server list nor an answer from the optional CLI, try the last server that worked, then up to three separate samples of the cached list, then guessed names (#12, #13, #17). Retry once with another server, if there is one, when the only automatic candidate fails key exchange. Thanks to @GeorgeRodgers for #19.
+- **Connecting from the panel:** Server probes always timed out inside the daemon, because its worker processes waited for the standard input the daemon was reading. Connecting without a server list, IP rotation and retries reported "No reachable servers" (#12, #13, #17).
+- **Switching with the VPN on:** Try CyberGhost's IPv4 addresses before IPv6, which the tunnel blocks, and drop API connections opened before the tunnel changed. Each cost several seconds and could fail the switch.
+- **Reconnecting to the same server:** Keep the tunnel's key when changing options or country with the VPN on. A second key made CyberGhost drop the first, which cut the connection for up to 45 seconds.
+- **VPN DNS with LAN bypass:** Route CyberGhost's DNS servers through the tunnel. The rules that kept them there pointed at an empty table, so their queries left by the local network and got no answer. The DNS check now verifies that route.
+- **After a shell restart:** Show the country and server the tunnel really uses, not the selected country.
 - **Revoked session:** When no server can be reached because CyberGhost revoked the session (error 2101), say so and offer to relink (#16, #25).
-- **Speed:** Answer status and readiness checks in parallel and reuse a recent CLI inventory instead of starting the CLI again.
+- **Speed:** Answer status and readiness checks in parallel and reuse a recent CLI inventory instead of starting the CLI again. Ask the account's server list first, and start the CLI only when that list has no answer or for torrent and streaming servers.
 - **Destination and Wi-Fi:** Keep the country picker in step with favourites, IPC and the map, and read the Wi-Fi name from the active access point rather than the connection profile.
 - **Panel:** Show the requested country while switching, clear previous audit indicators at activation, and improve keyboard navigation, privacy masking and compact layouts.
 

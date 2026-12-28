@@ -55,6 +55,7 @@ from cyberghost.onboarding import check_dict, register  # noqa: E402
 from cyberghost.server_data import (  # noqa: E402
     clear_memory_caches,
     known_country_inventory,
+    last_connection,
     live_server_inventory,
     session_revoked,
     session_usable,
@@ -346,6 +347,10 @@ class CyberGhostDaemon:
                 invalidated_gen = self._invalidate_session_locked()
             elif not was_connected and now_connected:
                 transitioned = True
+                # The daemon restarted, or NetworkManager started the profile by itself.
+                known = self._active_server or self._connect_request is not None or st.get("backend") == "legacy"
+                if not known:
+                    self._active_country, self._active_server = last_connection()
                 self._connected_at = time.monotonic()
                 invalidated_gen = self._invalidate_session_locked()
             self._connected = now_connected
@@ -911,6 +916,8 @@ class CyberGhostDaemon:
 
 def main() -> int:
     daemon = CyberGhostDaemon()
+    # Forked probe workers close sys.stdin first, and would wait forever for the lock run() holds while reading it.
+    sys.stdin = None
     return daemon.run()
 
 

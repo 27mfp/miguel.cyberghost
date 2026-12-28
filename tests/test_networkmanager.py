@@ -67,6 +67,8 @@ class FakeNetworkManager:
                 return completed(runner.NMCLI_NOT_FOUND, "", "unknown connection")
             self.profile = False
             return completed(0)
+        if args[:3] == ["-s", "-g", "wireguard.private-key"]:
+            return completed(4 if "secret" in self.fail else 0, f"{SAMPLE_PRIV}\n")
         if args[:2] == ["-g", "wireguard.peers"]:
             return completed(0, f"{SAMPLE_PUB} endpoint=198.51.100.20\\:1337 persistent-keepalive=25\n")
         raise AssertionError(f"unexpected nmcli call: {args}")
@@ -592,7 +594,10 @@ def test_active_ssid_is_read_from_the_scan_cache(result, expected):
 
 
 def connect_after(exchange, selected, **options):
-    nm = FakeNetworkManager()
+    return connect_with(FakeNetworkManager(), exchange, selected, **options)
+
+
+def connect_with(nm, exchange, selected, **options):
     account = {"token": "t", "secret": "s", "username": "", "path": "", "source": "native", "jwt": "", "user_id": ""}
     select = mock.Mock(side_effect=[h if isinstance(h, Exception) else ("PT", list(h)) for h in selected])
     with (
@@ -673,3 +678,16 @@ def test_rotation_never_falls_back_to_the_server_being_left():
 def test_an_unreachable_second_server_keeps_the_key_exchange_error():
     with pytest.raises(RuntimeError, match="no key"):
         connect_after([RuntimeError("no key"), runner.EndpointUnavailable("unreachable")], [["a"], ["b"]])
+
+
+@pytest.mark.parametrize(
+    ("link", "fail", "reused"), [("unknown", (), True), ("", (), False), ("unknown", ("secret",), False)]
+)
+def test_an_active_tunnel_keeps_its_key_so_the_same_server_does_not_drop_it(link, fail, reused):
+    nm = FakeNetworkManager(fail=fail)
+    with mock.patch.object(runner, "interface_operstate", return_value=link):
+        connect_with(nm, [(ADDKEY, "a.cg-dialup.net")], [["a.cg-dialup.net"]])
+    offered = connect_after.seen[1].call_args.args[1]
+    assert (offered == runner.wireguard_public_key(SAMPLE_PRIV)) is reused
+    assert (f"set wireguard.private-key {SAMPLE_PRIV}\n" in nm.inputs[0]) is reused
+    assert not any(SAMPLE_PRIV in str(arg) for call in nm.calls for arg in call)
